@@ -1,0 +1,19 @@
+node_modules/
+data/
+dist/
+*.log
+.DS_Store
+
+# Local tool folders
+.freebuff/
+.cloud-attachments/
+
+# Build output copied into the Android project
+android/app/src/main/assets/www/
+android/build/
+android/.gradle/
+local.properties
+
+# Signing keys
+*.keystore
+*.jks

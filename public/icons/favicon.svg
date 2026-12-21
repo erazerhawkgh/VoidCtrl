@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#130a21"/>
+      <stop offset="0.55" stop-color="#08040e"/>
+      <stop offset="1" stop-color="#030204"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.62">
+      <stop offset="0" stop-color="#a855f7" stop-opacity=".45"/>
+      <stop offset="0.45" stop-color="#7c3aed" stop-opacity=".2"/>
+      <stop offset="1" stop-color="#040506" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#bg)"/>
+  <rect width="512" height="512" rx="116" fill="url(#glow)"/>
+  <rect x="0.75" y="0.75" width="510.5" height="510.5" rx="115.25" fill="none" stroke="#ffffff" stroke-opacity=".1" stroke-width="1.5"/>
+
+  <!-- Purple tunnel rings, centered behind the word -->
+  <g fill="none" stroke="#a855f7">
+    <circle cx="256" cy="256" r="180" stroke-width="12" opacity=".2"/>
+    <circle cx="256" cy="256" r="150" stroke-width="11" opacity=".17"/>
+    <circle cx="256" cy="256" r="123" stroke-width="10" opacity=".14"/>
+    <circle cx="256" cy="256" r="99" stroke-width="9" opacity=".12"/>
+    <circle cx="256" cy="256" r="78" stroke-width="8.5" opacity=".1"/>
+    <circle cx="256" cy="256" r="60" stroke-width="8" opacity=".08"/>
+    <circle cx="256" cy="256" r="44" stroke-width="7" opacity=".07"/>
+    <circle cx="256" cy="256" r="30" stroke-width="6" opacity=".06"/>
+    <circle cx="256" cy="256" r="18" stroke-width="5" opacity=".05"/>
+  </g>
+  <g fill="none">
+    <circle cx="256" cy="256" r="180" stroke="#e2c6ff" stroke-width="3.8" opacity=".95"/>
+    <circle cx="256" cy="256" r="150" stroke="#d0adff" stroke-width="3.6" opacity=".88"/>
+    <circle cx="256" cy="256" r="123" stroke="#bd8bff" stroke-width="3.4" opacity=".8"/>
+    <circle cx="256" cy="256" r="99" stroke="#b983ff" stroke-width="3.2" opacity=".7"/>
+    <circle cx="256" cy="256" r="78" stroke="#a970ff" stroke-width="3" opacity=".6"/>
+    <circle cx="256" cy="256" r="60" stroke="#a970ff" stroke-width="2.8" opacity=".52"/>
+    <circle cx="256" cy="256" r="44" stroke="#9a5cff" stroke-width="2.6" opacity=".44"/>
+    <circle cx="256" cy="256" r="30" stroke="#9a5cff" stroke-width="2.4" opacity=".36"/>
+    <circle cx="256" cy="256" r="18" stroke="#8f52f5" stroke-width="2.2" opacity=".28"/>
+  </g>
+
+  <!-- VOIDCTRL word, glowing white, across the rings -->
+  <g fill="none" stroke="#b388ff" stroke-width="9" stroke-linecap="butt" stroke-linejoin="miter" opacity=".3">
+    <path d="M80 228 L99.5 284 L119 228"/>
+    <ellipse cx="151.5" cy="256" rx="19.5" ry="28"/>
+    <path d="M187 228 V284"/>
+    <path d="M203 228 H214 A28 28 0 0 1 214 284 H203 Z"/>
+    <path d="M281.9 233.1 A19 28 0 1 0 281.9 278.9"/>
+    <path d="M302 228 H341 M321.5 228 V284"/>
+    <path d="M354 228 V284 M354 228 H370 A16 16 0 0 1 370 260 H354 M372 260 L388 284"/>
+    <path d="M402 228 V284 H434"/>
+  </g>
+  <g fill="none" stroke="#faf7ff" stroke-width="5.5" stroke-linecap="butt" stroke-linejoin="miter">
+    <path d="M80 228 L99.5 284 L119 228"/>
+    <ellipse cx="151.5" cy="256" rx="19.5" ry="28"/>
+    <path d="M187 228 V284"/>
+    <path d="M203 228 H214 A28 28 0 0 1 214 284 H203 Z"/>
+    <path d="M281.9 233.1 A19 28 0 1 0 281.9 278.9"/>
+    <path d="M302 228 H341 M321.5 228 V284"/>
+    <path d="M354 228 V284 M354 228 H370 A16 16 0 0 1 370 260 H354 M372 260 L388 284"/>
+    <path d="M402 228 V284 H434"/>
+  </g>
+</svg>

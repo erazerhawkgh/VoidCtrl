@@ -1,0 +1,474 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#040506" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="description" content="Build, map, and control MIDI software from your desktop or phone." />
+    <title>VoidCTRL — Build, Map, Control</title>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icons/voidctrl.ico" type="image/x-icon" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="VoidCTRL" />
+    <link rel="preload" href="/fonts/space-grotesk-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div id="boot" class="boot" aria-live="polite">
+      <img class="boot-logo" src="/icons/voidctrl-logo.webp" alt="" />
+      <p>Starting VoidCTRL…</p>
+    </div>
+
+    <section id="gate" class="gate" hidden>
+      <div class="gate-card">
+        <img class="gate-logo" src="/icons/voidctrl-logo.webp" alt="VoidCTRL" />
+        <p class="eyebrow">Phone remote</p>
+        <h1>Pair this device</h1>
+        <p class="gate-copy">
+          Open VoidCTRL on the desktop, then scan the QR code under <strong>Phone remote</strong>. You can also type the pairing code here.
+        </p>
+        <form id="gate-form" novalidate>
+          <label class="field-label" for="gate-code">Pairing code</label>
+          <input
+            id="gate-code"
+            class="text-input gate-input mono"
+            type="text"
+            inputmode="text"
+            autocomplete="off"
+            autocapitalize="characters"
+            spellcheck="false"
+            maxlength="12"
+            placeholder="ABCD-EFGH"
+            aria-describedby="gate-error"
+          />
+          <p id="gate-error" class="form-error" role="alert" hidden></p>
+          <button type="submit" class="btn btn-primary btn-wide">Pair and connect</button>
+        </form>
+        <p class="gate-hint">The phone and desktop must be on the same Wi-Fi or local network.</p>
+      </div>
+    </section>
+
+    <div id="app" class="app" hidden>
+      <header class="topbar">
+        <div class="brand" aria-label="VoidCTRL — Build, Map, Control">
+          <svg class="brand-mark" viewBox="0 0 150 44" role="img" aria-label="VOIDCTRL">
+            <g fill="none" stroke="#a855f7">
+              <circle cx="75" cy="22" r="68" stroke-width="3.4" opacity=".22" />
+              <circle cx="75" cy="22" r="57.5" stroke-width="3.2" opacity=".19" />
+              <circle cx="75" cy="22" r="48" stroke-width="3" opacity=".16" />
+              <circle cx="75" cy="22" r="39" stroke-width="2.8" opacity=".13" />
+              <circle cx="75" cy="22" r="30.5" stroke-width="2.6" opacity=".11" />
+              <circle cx="75" cy="22" r="22.5" stroke-width="2.4" opacity=".09" />
+              <circle cx="75" cy="22" r="15" stroke-width="2.2" opacity=".07" />
+              <circle cx="75" cy="22" r="8" stroke-width="2" opacity=".05" />
+            </g>
+            <g fill="none">
+              <circle cx="75" cy="22" r="68" stroke="#e2c6ff" stroke-width="1.15" opacity=".92" />
+              <circle cx="75" cy="22" r="57.5" stroke="#d0adff" stroke-width="1.1" opacity=".85" />
+              <circle cx="75" cy="22" r="48" stroke="#bd8bff" stroke-width="1.05" opacity=".76" />
+              <circle cx="75" cy="22" r="39" stroke="#b983ff" stroke-width="1" opacity=".66" />
+              <circle cx="75" cy="22" r="30.5" stroke="#a970ff" stroke-width=".95" opacity=".56" />
+              <circle cx="75" cy="22" r="22.5" stroke="#a970ff" stroke-width=".9" opacity=".46" />
+              <circle cx="75" cy="22" r="15" stroke="#9a5cff" stroke-width=".85" opacity=".38" />
+              <circle cx="75" cy="22" r="8" stroke="#8f52f5" stroke-width=".8" opacity=".3" />
+            </g>
+            <g fill="none" stroke="#b388ff" stroke-width="3.6" opacity=".24">
+              <path d="M5 10.9 L12.7 33.1 L20.4 10.9" />
+              <ellipse cx="33.3" cy="22" rx="7.7" ry="11.1" />
+              <path d="M47.3 10.9 V33.1" />
+              <path d="M53.6 10.9 H58 A11.1 11.1 0 0 1 58 33.1 H53.6 Z" />
+              <path d="M84.9 12.9 A7.5 11.1 0 1 0 84.9 31.1" />
+              <path d="M92.8 10.9 H108.2 M100.5 10.9 V33.1" />
+              <path d="M113.4 10.9 V33.1 M113.4 10.9 H119.7 A6.3 6.3 0 0 1 119.7 23.5 H113.4 M120.5 23.5 L126.8 33.1" />
+              <path d="M132.3 10.9 V33.1 H145" />
+            </g>
+            <g fill="none" stroke="#faf7ff" stroke-width="2.2" stroke-linecap="butt" stroke-linejoin="miter">
+              <path d="M5 10.9 L12.7 33.1 L20.4 10.9" />
+              <ellipse cx="33.3" cy="22" rx="7.7" ry="11.1" />
+              <path d="M47.3 10.9 V33.1" />
+              <path d="M53.6 10.9 H58 A11.1 11.1 0 0 1 58 33.1 H53.6 Z" />
+              <path d="M84.9 12.9 A7.5 11.1 0 1 0 84.9 31.1" />
+              <path d="M92.8 10.9 H108.2 M100.5 10.9 V33.1" />
+              <path d="M113.4 10.9 V33.1 M113.4 10.9 H119.7 A6.3 6.3 0 0 1 119.7 23.5 H113.4 M120.5 23.5 L126.8 33.1" />
+              <path d="M132.3 10.9 V33.1 H145" />
+            </g>
+          </svg>
+          <span class="brand-sub">Build, Map, Control</span>
+        </div>
+        <div class="topbar-right">
+          <button type="button" id="lock-btn" class="btn btn-small btn-ghost lock-btn" aria-pressed="false" title="Lock the layout for a show.">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></svg>
+            <span data-lock-label>Lock</span>
+          </button>
+          <div id="status-pill" class="status-pill" data-state="idle" role="status" aria-live="polite">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="status-text">Connecting</span>
+          </div>
+          <button type="button" id="mobile-setup" class="btn btn-small btn-ghost mobile-setup-btn" aria-label="Open connection details">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 7h10M18 7h2M4 12h2M10 12h10M4 17h6M14 17h6" />
+              <circle cx="16" cy="7" r="2" />
+              <circle cx="8" cy="12" r="2" />
+              <circle cx="12" cy="17" r="2" />
+            </svg>
+            <span>Setup</span>
+          </button>
+          <button type="button" id="settings-btn" class="btn btn-small btn-ghost settings-btn" aria-label="Open settings" title="Settings" aria-haspopup="dialog">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="3.2" />
+              <path d="M12 2.6v2.6M12 18.8v2.6M21.4 12h-2.6M5.2 12H2.6M18.6 5.4l-1.8 1.8M7.2 16.8l-1.8 1.8M18.6 18.6l-1.8-1.8M7.2 7.2 5.4 5.4" />
+            </svg>
+            <span class="settings-label">Settings</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="layout">
+        <section class="stage" aria-label="Control deck">
+          <div class="stage-head">
+            <div class="stage-title-wrap">
+              <p class="eyebrow" id="stage-eyebrow">Layout</p>
+              <h1 id="deck-title">Cues</h1>
+            </div>
+            <div class="stage-tools">
+              <button type="button" id="arrange-btn" class="btn btn-small btn-ghost arrange-btn" aria-pressed="false" title="Drag controls to move them. Drag the corner to resize." hidden>Arrange</button>
+            </div>
+          </div>
+
+          <nav id="deck-tabs" class="deck-tabs" aria-label="Layouts"></nav>
+
+          <section id="master-bar" class="master-bar" aria-label="Master controls" hidden>
+            <div class="master-head">
+              <span class="section-label">Masters</span>
+              <span class="hint">Stay visible on every layout.</span>
+            </div>
+            <div class="master-strip"></div>
+          </section>
+
+          <div id="stage-controls" class="stage-controls"></div>
+
+          <p class="keyhint keyhint-pads" id="keyhint-pads">
+            Tip: press <kbd>1</kbd>–<kbd>9</kbd> or <kbd>0</kbd> to fire the first ten pads.
+          </p>
+        </section>
+
+        <aside class="sidebar" aria-label="Output and phone remote">
+          <section class="card">
+            <div class="card-head">
+              <h2>Output</h2>
+              <span id="midi-badge" class="badge" data-state="idle">Not connected</span>
+            </div>
+
+            <span class="field-label" id="target-label">Target software</span>
+            <div id="target-switch" class="target-switch" role="group" aria-labelledby="target-label">
+              <button type="button" class="target-btn" data-target="resolume" aria-pressed="false">Resolume</button>
+              <button type="button" class="target-btn" data-target="madmapper" aria-pressed="false">MadMapper</button>
+              <button type="button" class="target-btn" data-target="other" aria-pressed="false">Other</button>
+            </div>
+            <p id="target-hint" class="hint"></p>
+
+            <span class="field-label" id="protocol-label">Output type</span>
+            <div id="protocol-switch" class="target-switch" role="group" aria-labelledby="protocol-label">
+              <button type="button" class="target-btn" data-protocol="midi" aria-pressed="false">MIDI</button>
+              <button type="button" class="target-btn" data-protocol="osc" aria-pressed="false">OSC</button>
+            </div>
+
+            <div id="midi-settings">
+              <label class="field-label" for="port-select">Output port</label>
+              <div class="select-row">
+                <select id="port-select" class="select-input" aria-describedby="midi-note"></select>
+                <button type="button" id="refresh-ports" class="icon-btn square" aria-label="Refresh MIDI ports" title="Refresh MIDI ports">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M20 11a8 8 0 1 0-2.3 6.3M20 4v7h-7" />
+                  </svg>
+                </button>
+              </div>
+              <p id="midi-note" class="hint"></p>
+
+              <label class="field-label" for="channel-select">MIDI channel</label>
+              <select id="channel-select" class="select-input" aria-label="MIDI channel"></select>
+              <p class="hint">Pads send Note On, then Note Off 80 ms later. Faders send CC values.</p>
+            </div>
+
+            <div id="osc-settings" hidden>
+              <label class="field-label" for="osc-host">OSC host</label>
+              <input id="osc-host" class="text-input" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="127.0.0.1" />
+              <label class="field-label" for="osc-port">OSC port</label>
+              <input id="osc-port" class="text-input" type="number" inputmode="numeric" min="1" max="65535" step="1" placeholder="8010" />
+              <p id="osc-note" class="hint"></p>
+              <p class="hint">Pads send <span class="mono">/voidctrl/cue/&lt;number&gt;</span> with value 1. Faders send <span class="mono">/voidctrl/fader/&lt;number&gt;</span> from 0 to 1. Numbers count from 1 in each layout.</p>
+            </div>
+          </section>
+
+          <section class="card" id="pair-card">
+            <div class="card-head">
+              <h2>Phone remote</h2>
+              <span class="badge badge-soft">Same Wi-Fi</span>
+            </div>
+            <div id="pair-empty" class="pair-empty" hidden>
+              Connect this computer to Wi-Fi or Ethernet. The phone link appears here.
+            </div>
+            <div id="pair-content">
+              <div class="pair-grid">
+                <div id="qr-box" class="qr-box" aria-label="QR code for the phone remote"></div>
+                <div class="pair-info">
+                  <p class="pair-lead">Scan with your phone camera.</p>
+                  <p id="pair-url" class="pair-url mono"></p>
+                  <button type="button" id="copy-link" class="btn btn-small">Copy phone link</button>
+                </div>
+              </div>
+              <div class="pair-code-row">
+                <span class="pair-code-label">Pairing code</span>
+                <strong id="pair-code" class="pair-code mono"></strong>
+              </div>
+              <select id="network-select" class="select-input sub-select" aria-label="Network address for the phone link" hidden></select>
+              <div class="pair-grid pair-download">
+                <div id="apk-qr-box" class="qr-box" aria-label="QR code to download the VoidCTRL Android app"></div>
+                <div class="pair-info">
+                  <p class="pair-lead">Scan to download the Android app.</p>
+                  <p id="apk-url" class="pair-url mono"></p>
+                  <a class="btn btn-small btn-primary" href="/VoidCTRL-Android.apk" download>Download APK</a>
+                  <a class="btn btn-small" href="/VoidCTRL.exe" download>Download EXE</a>
+                </div>
+              </div>
+              <p class="hint">Scan the top code to open the remote on your phone. Scan the bottom code to get the Android app.</p>
+            </div>
+          </section>
+
+          <div class="side-actions">
+            <button type="button" id="edit-layout-btn" class="btn btn-ghost">Edit layout</button>
+            <button type="button" id="edit-scenes-btn" class="btn btn-ghost">Edit scenes</button>
+            <button type="button" id="open-help-btn" class="btn btn-ghost">Setup guide</button>
+          </div>
+        </aside>
+      </main>
+    </div>
+
+    <dialog id="layout-dialog" class="sheet" aria-labelledby="layout-dialog-title">
+      <div class="sheet-inner">
+        <div class="sheet-head">
+          <div>
+            <p class="eyebrow">New layout</p>
+            <h2 id="layout-dialog-title">What do you need on stage?</h2>
+          </div>
+          <button type="button" class="icon-btn" data-close-dialog aria-label="Close">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
+          </button>
+        </div>
+        <div class="sheet-body">
+          <label class="field-label" for="layout-name">Layout name <span class="label-optional">optional</span></label>
+          <input id="layout-name" class="text-input" type="text" maxlength="28" autocomplete="off" placeholder="For example: Strobe &amp; strobes" />
+          <div id="template-grid" class="template-grid"></div>
+          <p id="layout-error" class="form-error" role="alert" hidden></p>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="edit-dialog" class="sheet sheet-wide" aria-labelledby="edit-dialog-title">
+      <form id="edit-form" class="sheet-inner" novalidate>
+        <div class="sheet-head">
+          <div>
+            <p class="eyebrow">Desktop</p>
+            <h2 id="edit-dialog-title">Edit layout</h2>
+          </div>
+          <button type="button" class="icon-btn" data-close-dialog aria-label="Close">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
+          </button>
+        </div>
+        <div class="sheet-body">
+          <label class="field-label" for="edit-deck-name">Layout name</label>
+          <input id="edit-deck-name" class="text-input" type="text" maxlength="28" autocomplete="off" />
+
+          <div class="edit-toolbar">
+            <span class="field-label">Controls</span>
+            <div class="toolbar-actions">
+              <button type="button" id="edit-add-pad" class="btn btn-small">+ Pad</button>
+              <button type="button" id="edit-add-fader" class="btn btn-small">+ Slider</button>
+              <button type="button" id="edit-add-knob" class="btn btn-small">+ Knob</button>
+              <button type="button" id="edit-add-xy" class="btn btn-small">+ XY</button>
+              <button type="button" id="edit-add-toggle" class="btn btn-small">+ Toggle</button>
+              <button type="button" id="edit-add-color" class="btn btn-small">+ Colour</button>
+            </div>
+          </div>
+          <div id="edit-controls" class="edit-controls"></div>
+          <p id="edit-error" class="form-error" role="alert" hidden></p>
+        </div>
+        <div class="sheet-foot">
+          <button type="button" id="edit-delete-deck" class="btn btn-danger-ghost">Delete layout</button>
+          <div class="foot-right">
+            <button type="button" class="btn btn-ghost" data-close-dialog>Cancel</button>
+            <button type="submit" id="edit-save" class="btn btn-primary">Save layout</button>
+          </div>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="scenes-dialog" class="sheet sheet-wide" aria-labelledby="scenes-dialog-title">
+      <form id="scenes-form" class="sheet-inner" novalidate>
+        <div class="sheet-head">
+          <div>
+            <p class="eyebrow">Desktop</p>
+            <h2 id="scenes-dialog-title">Edit scenes</h2>
+          </div>
+          <button type="button" class="icon-btn" data-close-dialog aria-label="Close">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
+          </button>
+        </div>
+        <div class="sheet-body">
+          <p class="scenes-intro">Each scene button fires the pads you pick. A scene can span several layouts. For example, Scene 1 can fire pads 1, 5, and 9 together.</p>
+          <div class="edit-toolbar">
+            <span class="field-label">Scenes</span>
+            <div class="toolbar-actions">
+              <button type="button" id="scene-add" class="btn btn-small">+ Add scene</button>
+            </div>
+          </div>
+          <div id="scenes-list" class="scene-edit-list"></div>
+          <p id="scenes-error" class="form-error" role="alert" hidden></p>
+        </div>
+        <div class="sheet-foot">
+          <span></span>
+          <div class="foot-right">
+            <button type="button" class="btn btn-ghost" data-close-dialog>Cancel</button>
+            <button type="submit" id="scenes-save" class="btn btn-primary">Save scenes</button>
+          </div>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="help-dialog" class="sheet sheet-wide" aria-labelledby="help-dialog-title">
+      <div class="sheet-inner">
+        <div class="sheet-head">
+          <div>
+            <p class="eyebrow">Setup guide</p>
+            <h2 id="help-dialog-title">From phone tap to live trigger</h2>
+          </div>
+          <button type="button" class="icon-btn" data-close-dialog aria-label="Close">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
+          </button>
+        </div>
+        <div id="help-body" class="sheet-body help-body"></div>
+      </div>
+    </dialog>
+
+    <dialog id="setup-dialog" class="sheet" aria-labelledby="setup-dialog-title">
+      <div class="sheet-inner">
+        <div class="sheet-head">
+          <div>
+            <p class="eyebrow" id="setup-eyebrow">Connection</p>
+            <h2 id="setup-dialog-title">Session status</h2>
+          </div>
+          <button type="button" class="icon-btn" data-close-dialog aria-label="Close">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
+          </button>
+        </div>
+        <div id="setup-body" class="sheet-body setup-body"></div>
+        <div class="sheet-foot setup-foot">
+          <button type="button" id="setup-help-btn" class="btn btn-primary">Open setup guide</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="color-dialog" class="sheet sheet-color" aria-labelledby="color-dialog-title">
+      <div class="sheet-inner">
+        <div class="sheet-head">
+          <div>
+            <p class="eyebrow">Colour picker</p>
+            <h2 id="color-dialog-title">Colour</h2>
+          </div>
+          <button type="button" class="icon-btn" data-close-dialog aria-label="Close">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
+          </button>
+        </div>
+        <div class="sheet-body color-body">
+          <div id="color-area" class="color-area">
+            <span id="color-area-dot" class="color-area-dot"></span>
+          </div>
+          <input id="color-hue" class="color-hue" type="range" min="0" max="359" step="1" aria-label="Hue" />
+          <div class="color-readout-row">
+            <span id="color-preview" class="color-preview"></span>
+            <span id="color-hex" class="color-hex mono">#000000</span>
+            <span id="color-mode-label" class="color-mode-label mono">OUTPUT · RGB</span>
+          </div>
+        </div>
+        <div class="sheet-foot">
+          <span></span>
+          <div class="foot-right">
+            <button type="button" class="btn btn-primary" data-close-dialog>Done</button>
+          </div>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="settings-dialog" class="sheet sheet-settings" aria-labelledby="settings-dialog-title">
+      <div class="sheet-inner">
+        <div class="sheet-head">
+          <div>
+            <p class="eyebrow">VoidCTRL</p>
+            <h2 id="settings-dialog-title">Settings</h2>
+          </div>
+          <button type="button" class="icon-btn" data-close-dialog aria-label="Close">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
+          </button>
+        </div>
+        <div class="settings-tabs" role="tablist" aria-label="Settings sections">
+          <button type="button" class="settings-tab" role="tab" data-settings-tab="connection" aria-selected="true">Connection</button>
+          <button type="button" class="settings-tab" role="tab" data-settings-tab="outputs" aria-selected="false">Outputs</button>
+          <button type="button" class="settings-tab" role="tab" data-settings-tab="themes" aria-selected="false">Themes</button>
+          <button type="button" class="settings-tab" role="tab" data-settings-tab="general" aria-selected="false">General</button>
+        </div>
+        <div id="settings-body" class="sheet-body settings-body" role="tabpanel"></div>
+        <div id="settings-downloads" class="settings-downloads">
+          <div class="settings-downloads-copy">
+            <strong>Get VoidCTRL on other devices</strong>
+            <span>Install the phone remote, or copy the desktop app to another PC.</span>
+          </div>
+          <div class="settings-actions">
+            <a class="btn btn-small btn-primary" href="/VoidCTRL-Android.apk" download>Download Android app (.apk)</a>
+            <a class="btn btn-small" href="/VoidCTRL.exe" download>Download Windows app (.exe)</a>
+          </div>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="dest-dialog" class="sheet" aria-labelledby="dest-dialog-title">
+      <div class="sheet-inner">
+        <div class="sheet-head">
+          <div>
+            <p class="eyebrow">Macros</p>
+            <h2 id="dest-dialog-title">Extra apps</h2>
+          </div>
+          <button type="button" class="icon-btn" data-close-dialog aria-label="Close">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
+          </button>
+        </div>
+        <div class="sheet-body">
+          <p class="scenes-intro">One control can send to several programs. Add the other apps here, then pick the app for each OSC message in the OSC panel.</p>
+          <div id="dest-list" class="dest-list"></div>
+          <div class="edit-toolbar">
+            <span class="field-label">Extra OSC apps</span>
+            <div class="toolbar-actions">
+              <button type="button" id="dest-add" class="btn btn-small">+ Add app</button>
+            </div>
+          </div>
+          <p id="dest-error" class="form-error" role="alert" hidden></p>
+        </div>
+        <div class="sheet-foot">
+          <span></span>
+          <div class="foot-right">
+            <button type="button" class="btn btn-ghost" data-close-dialog>Cancel</button>
+            <button type="button" id="dest-save" class="btn btn-primary">Save apps</button>
+          </div>
+        </div>
+      </div>
+    </dialog>
+
+    <div id="context-menu" class="context-menu" role="menu" hidden></div>
+    <div id="toast-region" class="toast-region" role="status" aria-live="polite"></div>
+    <noscript><p class="noscript">VoidCTRL needs JavaScript enabled.</p></noscript>
+    <script src="/app.js" defer></script>
+  </body>
+</html>
