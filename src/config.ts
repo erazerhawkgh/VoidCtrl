@@ -1,3 +1,5 @@
+import { DEFAULT_UPDATE_URL, normalizeUpdateUrl } from "./update.ts";
+
 export type ControlType = "pad" | "fader" | "knob" | "xy" | "toggle" | "color";
 export type ControlSize = "sm" | "md" | "lg" | "custom";
 export type OscArgType = "f" | "i";
@@ -106,6 +108,8 @@ export interface Config {
   scenes: Scene[];
   /** Extra OSC apps for macros that span several programs. */
   destinations: OscDestination[];
+  /** Direct link to the newest VoidCTRL.exe, used by "Update now" in Settings. */
+  updateUrl: string;
 }
 
 export const MAX_DECKS = 8;
@@ -295,6 +299,7 @@ export function defaultConfig(): Config {
     ],
     scenes: [],
     destinations: [],
+    updateUrl: DEFAULT_UPDATE_URL,
   };
 }
 
@@ -555,6 +560,7 @@ export function normalizeStoredConfig(raw: unknown): { config: Config; repaired:
   const remoteCode = code.length === 8 ? code : fallback.remoteCode;
   const checkedDestinations = validateDestinations(source.destinations);
   const destinations = checkedDestinations.ok ? checkedDestinations.destinations : [];
+  const updateUrl = normalizeUpdateUrl(source.updateUrl) ?? DEFAULT_UPDATE_URL;
 
   const checked = validateDecks(source.decks);
   if (!checked.ok) {
@@ -569,6 +575,7 @@ export function normalizeStoredConfig(raw: unknown): { config: Config; repaired:
         oscPort,
         remoteCode,
         destinations,
+        updateUrl,
         scenes: [],
       },
       repaired: true,
@@ -596,6 +603,7 @@ export function normalizeStoredConfig(raw: unknown): { config: Config; repaired:
       decks: checked.decks,
       scenes,
       destinations,
+      updateUrl,
     },
     repaired: !scenesValid || !checkedDestinations.ok,
   };

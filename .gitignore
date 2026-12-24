@@ -4,6 +4,9 @@ dist/
 *.log
 .DS_Store
 
+# Screenshots and scratch test folders
+out/
+
 # Local tool folders
 .freebuff/
 .cloud-attachments/

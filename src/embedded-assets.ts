@@ -6,6 +6,11 @@ import indexHtml from "../public/index.html" with { type: "file" };
 import appJs from "../public/app.js" with { type: "file" };
 // @ts-ignore -- Bun embeds this asset as a file path.
 import stylesCss from "../public/styles.css" with { type: "file" };
+import dmxHtml from "../public/dmx.html" with { type: "file" };
+// @ts-ignore -- Bun embeds this asset as a file path.
+import dmxCss from "../public/dmx.css" with { type: "file" };
+// @ts-ignore -- Bun embeds this asset as a file path.
+import dmxJs from "../public/dmx.js" with { type: "file" };
 // @ts-ignore -- Bun embeds this asset as a file path.
 import swJs from "../public/sw.js" with { type: "file" };
 // @ts-ignore -- Bun embeds this asset as a file path.
@@ -41,6 +46,9 @@ export const EMBEDDED_PUBLIC: Record<string, string> = {
   "/index.html": embeddedIndex,
   "/app.js": appJs as unknown as string,
   "/styles.css": stylesCss as unknown as string,
+  "/dmx.html": dmxHtml as unknown as string,
+  "/dmx.css": dmxCss as unknown as string,
+  "/dmx.js": dmxJs as unknown as string,
   "/sw.js": swJs as unknown as string,
   "/manifest.webmanifest": manifest as unknown as string,
   "/VoidCTRL-Android.apk": androidApk as unknown as string,

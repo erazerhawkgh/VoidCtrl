@@ -1,23 +1,31 @@
-import { cpSync, mkdirSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const root = path.resolve(import.meta.dir, "..");
 const dist = path.join(root, "dist");
-const outputName = process.platform === "win32" ? "VoidCTRL.exe" : "VoidCTRL";
+const windows = process.platform === "win32" || process.argv.includes("--windows");
+const onWindows = process.platform === "win32";
+const outputName = windows ? "VoidCTRL.exe" : "VoidCTRL";
 
 rmSync(dist, { recursive: true, force: true });
 mkdirSync(dist, { recursive: true });
 
+const outfile = path.join(dist, outputName);
 const compileArgs = [
   process.execPath,
   "build",
   "--compile",
   path.join(root, "src", "server.ts"),
   "--outfile",
-  path.join(dist, outputName),
+  outfile,
 ];
 
-if (process.platform === "win32") {
+if (windows && !onWindows) {
+  // Cross-build a Windows exe from Linux or macOS.
+  compileArgs.push("--target", "bun-windows-x64");
+}
+
+if (windows && onWindows) {
   compileArgs.push("--windows-hide-console");
   compileArgs.push("--windows-icon", path.join(root, "public", "icons", "voidctrl.ico"));
 }
@@ -31,6 +39,28 @@ const result = Bun.spawnSync(compileArgs, {
 if (result.exitCode !== 0) {
   console.error("Desktop build failed.");
   process.exit(result.exitCode || 1);
+}
+
+if (windows && !onWindows) {
+  // Bun can make a Windows exe on Linux or macOS, but only hides the console
+  // and adds the icon when the build runs on Windows. Setting the PE subsystem
+  // to Windows GUI (2) makes the exe open without a console window.
+  const image = readFileSync(outfile);
+  const peOffset = image.readUInt32LE(0x3c);
+  const optionalHeader = peOffset + 24;
+  const magic = image.readUInt16LE(optionalHeader);
+  if (magic !== 0x10b && magic !== 0x20b) {
+    console.error("Desktop build failed: the output is not a PE image.");
+    process.exit(1);
+  }
+  const subsystemOffset = optionalHeader + 68;
+  if (image.readUInt16LE(subsystemOffset) !== 2) {
+    image.writeUInt16LE(2, subsystemOffset);
+    writeFileSync(outfile, image);
+  }
+  console.log("");
+  console.log(`Windows build ready: dist/${outputName} (no console window).`);
+  console.log("The app icon is added only when this build runs on Windows.");
 }
 
 const publicDir = path.join(root, "public");

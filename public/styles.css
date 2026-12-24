@@ -2313,6 +2313,21 @@ kbd {
   grid-column: 1 / -1;
 }
 
+/* The DMX button joins the top bar. Let the bar wrap on narrow phones. */
+@media (max-width: 640px) {
+  .topbar {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  .topbar-right {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    margin-left: auto;
+    max-width: 100%;
+  }
+}
+
 /* ------------------------------------------------------------------------- */
 /* Dialogs and sheets                                                        */
 /* ------------------------------------------------------------------------- */
@@ -4526,6 +4541,21 @@ body.is-arranging #stage-controls .arrange-handle {
 
 .settings-row + .settings-row {
   border-top: 1px solid var(--line);
+}
+
+.update-link-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.update-link-row .text-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.update-link-row .btn {
+  flex: 0 0 auto;
 }
 
 .settings-row-copy {

@@ -11,6 +11,8 @@ VoidCTRL is a desktop host and phone remote for MIDI control. Use pads for clips
 
 ### Desktop app (Windows)
 
+Download the latest `VoidCTRL.exe` from GitHub: [VoidCTRL.exe](https://github.com/erazerhawkgh/VoidCtrl/raw/main/public/VoidCTRL.exe). Put it in a folder of your choice and keep the `data` folder next to it. If you already have VoidCtrl, use **Settings → General → Updates → Update now** instead.
+
 1. Double-click `dist\VoidCTRL.exe`, or double-click `start-voidctrl.cmd`.
 2. VoidCTRL opens in your browser at `http://localhost:4310`.
 3. If Windows Firewall asks, allow VoidCTRL on **private networks**. The phone needs this.
@@ -28,6 +30,71 @@ bun run start
 ```
 
 `bun run dev` runs the server without opening a browser. Extra options: `--port 4310 --host 0.0.0.0 --no-open`. You can also set `VOIDCTRL_PORT`, `VOIDCTRL_HOST`, `VOIDCTRL_DATA_DIR`, and `VOIDCTRL_NO_OPEN`.
+
+## VoidCtrl DMX
+
+Open `http://localhost:4310/dmx` (or press **DMX** in the top bar). VoidCtrl DMX is a separate, tempo-driven lighting engine that runs beside the MIDI pad controller and uses the same server, network port and pairing code.
+
+It starts with a demo rig: 4 RGB PARs and 4 12-channel moving heads, two groups, and five palettes. Open **Edit rig** to change fixtures, groups, palettes, and profiles.
+
+- **Master clock** – 30 to 300 BPM, tap tempo, run/pause, and **Resync to beat 1**. Effects read the shared beat position, so changing tempo never jumps the phase.
+- **Independent layers per group** – colour palette, movement, and intensity/effects each have their own cycle in beats. Change a palette and the moving heads keep moving. Change movement and the dimmer effect keeps running.
+- **Effect generators** – movement: Circle, Figure 8, Sweep, Random. Intensity: Breathe, Strobe, Chase, Pulse. Each takes a phase spread, a distribution (Spread, Mirror, Alternate, Centre out, Outside in, Random), and a curve.
+- **Dancefloor limits** – pan and tilt minimum and maximum keep moving heads inside the area you choose.
+- **Moving-head calibration** – point each moving head at the four corners of the area it may use, then at the middle, and press **Set** at each spot. A head with four corners set moves inside that area, so heads mounted at different angles cover the same part of the room. See below.
+- **Modulators** – add up to 8 LFOs per group. Each one targets dimmer, any colour emitter, pan, tilt, or zoom and adds to the base layer. Sources: sine, triangle, square, saw, noise.
+- **Scenes** – **Capture layers** stores the settings of every group. Trigger a scene immediately or queue it to the next beat, bar, 4, 8, or 16 bars. Transitions blend in beats: 0, 1, 2, 4, or 8.
+- **Live overrides** – master intensity, blackout, hold-to-flash, and freeze. Freeze holds both the clock and the last DMX frame while Art-Net keeps sending.
+- **Art-Net output** – one 512-channel universe, sent as ArtDmx (UDP 6454 by default) to a unicast or broadcast host at 20 to 60 frames per second. The engine recalculates at 60 Hz.
+- **Fixture editor** – patch fixtures with start addresses and groups, use the built-in profiles, or build custom profiles of up to 64 channels by assigning a role to each channel. **Pan resolution** and **Tilt resolution** set each axis to off, 8-bit (one channel), or 16-bit (a coarse channel and a fine channel that follows it). 16-bit writes both channels; 8-bit writes only the coarse channel. Overlapping addresses are rejected.
+- **Fixture library** – open **Edit rig → Library** and search 1,518 lamps from 136 makers. Search by brand, model, fixture type, or colour model. Each lamp lists its channel modes; pick the mode that matches your fixture. The mode keeps the exact channel order of the lamp, so a dimmer before the colours works the same as the fixture manual. Pick a group and an optional start address, then press **Add fixture**. Leave the address empty to use the next free address. The engine holds shutter channels open and uses a software strobe on the dimmer. The library data comes from QLC+ fixture definitions (Apache-2.0; see `THIRD_PARTY_NOTICES.md`).
+
+### Colour models
+
+Each built-in colour model is a ready fixture profile. The engine converts the selected palette colour to the fixture's channels.
+
+| Colour model | Channels | Typical use | Built-in profile |
+| --- | --- | --- | --- |
+| RGB | 3 | Standard LED PARs | RGB PAR (3 ch) |
+| RGBW | 4 | LED PARs and washes | RGBW PAR (4 ch) |
+| RGBA | 4 | Warmer colour mixing | RGBA PAR (4 ch) |
+| RGBWA | 5 | Advanced LED fixtures | RGBWA PAR (5 ch) |
+| RGBWA+UV | 6 | Hex LED PARs | RGBWA+UV hex PAR (6 ch) |
+| RGB+UV | 4 | UV-capable fixtures | RGB+UV PAR (4 ch) |
+| RGB+CCT | 5 | Warm and cold white mixing | RGB+CCT PAR (5 ch) |
+| CMY | 3 | Professional moving heads | CMY colour module (3 ch) |
+| WW/CW | 2 | Tunable white fixtures | WW/CW tunable white (2 ch) |
+
+Channel roles include dimmer, red, green, blue, white, amber, UV, warm white, cold white, cyan, magenta, yellow, pan, pan fine, tilt, tilt fine, zoom, strobe, shutter, and colour wheel. Unused channels stay at zero.
+
+RGB, white, amber, and UV emitters mix additively. Extra emitters take their share of the palette colour: white takes the neutral part, amber takes the orange part, and UV follows blue and violet. RGB+CCT and WW/CW split the white part between warm white and cold white. CMY uses subtractive filters: colour = 1 minus the palette red, green, or blue. A CMY fixture with no dimmer channel dims by closing all three filters together. Flash sets additive emitters to full and opens CMY filters to zero. Every colour emitter can also be a modulator target. Custom profiles can use these roles too.
+
+### Moving-head calibration
+
+Press **Calibrate moving heads** in the **Movement** layer of a group, or **Calibrate** on a moving head in **Edit rig → Fixtures**. Calibration mode opens above the layer editor.
+
+1. Pick the head in the list. Its dimmer turns on at master level, so the beam shows where it points.
+2. Aim it with the Pan and Tilt sliders or the small step buttons, and point the beam at the back-left corner of the area it may use. Press **Set** under **Top left**.
+3. Do the same for **Top right**, **Bottom right**, and **Bottom left**. Seen from the back of the room, top is the back and bottom is the front.
+4. Point the beam at the middle of the area and press **Set** under **Centre** (optional).
+
+With four corners set, the movement layer maps its pan and tilt into that area. **Amplitude** sets the share of the area: 100% reaches the corners, and smaller values stay near the middle. The measured middle is used for 0.5, 0.5 and for the **Centre** position. **Go** moves the head to a saved point so you can check it. **Clear calibration** removes the area; the head then uses the group's dancefloor limits again. Calibration is saved in `data/dmx.json`.
+
+Keyboard shortcuts: `Space` tap tempo, `B` blackout, hold `F` for flash, `P` freeze, `1`–`9` trigger scenes.
+
+Settings live in `data/dmx.json`. Art-Net starts **off**; turn on **Send Art-Net** and press **Apply output settings** to start sending. The default host is `127.0.0.1`; enter the address of your Art-Net node, controller, or a broadcast address on your lighting network. Paired phones and tablets can operate the same DMX page, including scenes and overrides.
+
+### DMX feature switch
+
+DMX is part of the same app and the same `VoidCTRL.exe` as the MIDI controller. One switch turns the whole DMX feature on or off. DMX is on by default.
+
+- Turn it off with the `--no-dmx` start flag, or set `VOIDCTRL_DMX=off`.
+- When it is off: the **DMX** button is hidden, `/dmx` and `/dmx.html` show a short "DMX is off" page, `/dmx.css`, `/dmx.js`, and `/api/dmx/*` return 404, and the DMX engine and Art-Net do not start.
+- Saved rig data in `data/dmx.json` is kept.
+
+The switch is the function `dmxFeatureEnabled()` in `src/dmx/feature.ts`. A license check goes there later; no other file needs to change.
+
+Not included yet: audio beat detection, MIDI Clock input, Ableton Link, OSC input, and Art-Net recording. The clock is internal (manual BPM and tap tempo).
 
 ## Target software
 
@@ -86,6 +153,17 @@ On a desktop keyboard, press `1`–`9` or `0` to fire the first ten pads in the 
 
 Phones are remote controls. You can change layouts, add layouts, and change MIDI output only on the desktop. If the computer has more than one network address, choose the right one in the list under the QR code. **Copy phone link** copies the full link, including the pairing code.
 
+## Updates
+
+Open **Settings → General → Updates** in the desktop app to install a newer version without losing data.
+
+- **Update now** downloads the new `VoidCTRL.exe` from the update link, replaces the app file, and restarts VoidCtrl. The default link is `https://github.com/erazerhawkgh/VoidCtrl/raw/main/public/VoidCTRL.exe`, the exe stored in the GitHub repo. To publish a new version, replace `public/VoidCTRL.exe` on `main`. You can also paste another direct link in **Update link** and press **Save link**. The environment variable `VOIDCTRL_UPDATE_URL` overrides both.
+- **Install from file** installs a `VoidCTRL.exe` you already downloaded, for example from the chat.
+- An update replaces only the app file (`VoidCTRL.exe`). The `data` folder next to it (`config.json`, `dmx.json`) is not touched. The previous copy is kept as `VoidCTRL.old.exe`.
+- When the new file is the same as the running app, VoidCtrl says "You already have the latest version."
+- If a `public` folder sits next to the exe, old web files in it override the files inside the app. Delete it before you update.
+- Updates work only in the compiled desktop app, not when you run from source.
+
 ## Troubleshooting
 
 - **No loopback MIDI port found:** Install loopMIDI, create a port, then press the refresh button next to the port list.
@@ -101,13 +179,22 @@ Phones are remote controls. You can change layouts, add layouts, and change MIDI
 bun run check          # type check + tests
 bun run icons          # rebuild PNG icons from the SVG sources
 bun run build:desktop  # build dist\VoidCTRL.exe and copy public assets
+bun run build:win      # build a Windows dist\VoidCTRL.exe from Linux or macOS
 ```
+
+A Windows build made on Linux or macOS opens without a console window. The app icon is added only when the build runs on Windows.
 
 Project layout:
 
 - `src/server.ts` – HTTP server, WebSocket sync, pairing, REST API
 - `src/midi.ts` – Windows MIDI output through `winmm.dll` (no native add-on)
 - `src/config.ts` – layouts, templates, and validation
+- `src/dmx/model.ts` – DMX rig, group, palette, scene, and profile data and validation
+- `src/dmx/engine.ts` – tempo clock, procedural layers, modulation, scenes, Art-Net output
+- `public/dmx.html`, `public/dmx.css`, `public/dmx.js` – VoidCtrl DMX page
+- `src/dmx/fixture-library.json`, `src/dmx/fixture-library.ts` – searchable fixture library and lookup helpers
+- `scripts/build-fixture-library.py` – rebuilds the fixture library from QLC+ fixture files
+- `src/update.ts` – self-update helpers: update link check, exe check, backup and swap script
 - `src/auth.ts` – loopback and pairing checks
 - `public/` – desktop and phone UI, fonts, icons, service worker
 - `tests/` – layout, pairing, and server/MIDI flow tests

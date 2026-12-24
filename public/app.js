@@ -106,6 +106,12 @@
   let destDraft = null;
   let settingsTab = "connection";
   let currentTheme = "void";
+  // Updates (Settings -> General)
+  const UPDATE_FLAG = "voidctrl.update.restarting";
+  let updateInfo = null;
+  let updateLoading = false;
+  let updateBusy = null;
+  let updateMessage = null;
 
   const toastHistory = new Map();
 
@@ -1271,6 +1277,7 @@
       wsAttempts = 0;
       renderTopbar();
       renderSetupSheet();
+      markUpdateIfRestarted();
     };
 
     socket.onmessage = (event) => {
@@ -1623,6 +1630,8 @@
   function renderAll() {
     if (!state) return;
     document.body.dataset.mode = isLocal ? "host" : "remote";
+    const dmxLink = $(".dmx-link-btn");
+    if (dmxLink) dmxLink.hidden = state.features?.dmx === false;
     renderTabs();
     renderDeck();
     if (isLocal) renderSidebar();
@@ -4405,6 +4414,168 @@
       <div class="theme-grid">${cards}</div>`;
   }
 
+  function settingsUpdatesHtml() {
+    if (!updateInfo) {
+      if (!updateLoading) {
+        updateLoading = true;
+        void loadUpdateInfo();
+      }
+      return `<div class="settings-block"><h3>Updates</h3><p class="hint">Checking the update tool…</p></div>`;
+    }
+    if (updateInfo.error) {
+      return `<div class="settings-block"><h3>Updates</h3><p class="hint danger-text">Could not read the update status.</p>
+        <button type="button" class="btn btn-small" id="set-update-refresh">Try again</button></div>`;
+    }
+    const info = updateInfo;
+    if (!info.packaged) {
+      return `<div class="settings-block"><h3>Updates</h3><p class="hint">Updates work in the desktop app (VoidCTRL.exe). This page runs from the source folder.</p></div>`;
+    }
+    const busy = updateBusy !== null;
+    const build = info.build && info.build !== "unknown" ? ` · build ${escapeHtml(info.build)}` : "";
+    const nowLabel = updateBusy === "download" ? "Downloading…" : updateBusy === "install" ? "Restarting…" : "Update now";
+    const messageClass = updateMessage && updateMessage.kind === "error" ? "hint danger-text" : "hint";
+    const status = updateMessage ? `<p class="${messageClass}">${escapeHtml(updateMessage.text)}</p>` : "";
+    const locked = busy || info.restarting;
+    return `<div class="settings-block">
+      <h3>Updates</h3>
+      <div class="settings-row">
+        <div class="settings-row-copy"><strong>VoidCtrl ${escapeHtml(info.version || "")}${build}</strong><span>An update replaces only the app file. Your data folder, layouts, rig and scenes stay the same.</span></div>
+        <button type="button" class="btn btn-small btn-primary" id="set-update-now"${locked ? " disabled" : ""}>${nowLabel}</button>
+      </div>
+      <label class="field-label" for="set-update-url">Update link</label>
+      <div class="update-link-row">
+        <input id="set-update-url" class="text-input" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="${escapeHtml(info.defaultUpdateUrl || "")}" value="${escapeHtml(info.updateUrl || "")}">
+        <button type="button" class="btn btn-small" id="set-update-save"${locked ? " disabled" : ""}>Save link</button>
+      </div>
+      <p class="hint">Update now downloads VoidCTRL.exe from this link. The default link is the exe in the GitHub repo. Clear the field to use the default link.</p>
+      <div class="settings-row">
+        <div class="settings-row-copy"><strong>Downloaded file?</strong><span>Pick a VoidCTRL.exe you downloaded, for example from the chat.</span></div>
+        <button type="button" class="btn btn-small" id="set-update-file-btn"${locked ? " disabled" : ""}>Install from file</button>
+        <input id="set-update-file" type="file" accept=".exe" hidden>
+      </div>
+      ${info.hasPublicFolder ? '<p class="hint danger-text">A public folder sits next to the app. Old web files in it can hide the new version. Delete or update that folder.</p>' : ""}
+      ${status}
+    </div>`;
+  }
+
+  async function loadUpdateInfo() {
+    try {
+      updateLoading = true;
+      const res = await apiFetch("/api/update/status");
+      if (res.ok && res.data && res.data.ok) updateInfo = res.data;
+      else updateInfo = { error: true };
+    } catch {
+      updateInfo = { error: true };
+    } finally {
+      updateLoading = false;
+    }
+    if (settingsTab === "general") renderSettings();
+  }
+
+  function showUpdateMessage(text, kind, busy = null) {
+    updateBusy = busy;
+    updateMessage = text ? { text, kind: kind || "info" } : null;
+    if (settingsTab === "general") renderSettings();
+  }
+
+  async function saveUpdateLink() {
+    const input = $("#set-update-url");
+    const value = (input && input.value ? input.value : "").trim();
+    const ok = await saveConfig({ updateUrl: value });
+    if (!ok) return;
+    updateInfo = null;
+    updateMessage = { text: value ? "Update link saved." : "Update link reset to the default." };
+    if (settingsTab === "general") renderSettings();
+  }
+
+  async function handleUpdateResponse(response) {
+    let data = null;
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+    if (!response.ok || !data || !data.ok) {
+      const error = data && typeof data.error === "string" && data.error ? data.error : "The update did not work.";
+      showUpdateMessage(error, "error");
+      return;
+    }
+    if (data.upToDate) {
+      const message = data.message || "You already have the latest version.";
+      showUpdateMessage(message);
+      toast(message, "success", "update", 3000);
+      return;
+    }
+    try {
+      sessionStorage.setItem(UPDATE_FLAG, "1");
+    } catch {
+      // Ignore storage errors.
+    }
+    updateBusy = "install";
+    updateMessage = { text: data.message || "VoidCtrl is installing the update and will restart in a moment." };
+    renderSettings();
+    toast("VoidCtrl is restarting with the new version.", "success", "update", 4000);
+  }
+
+  async function startUpdateFromLink() {
+    if (updateBusy) return;
+    updateBusy = "download";
+    updateMessage = { text: "Downloading the new version. This can take a minute." };
+    renderSettings();
+    try {
+      const res = await fetch("/api/update/install", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ source: "link" }),
+        cache: "no-store",
+      });
+      await handleUpdateResponse(res);
+    } catch {
+      showUpdateMessage("Cannot reach VoidCtrl. Check that it is still open.", "error");
+    }
+  }
+
+  async function startUpdateFromFile(file) {
+    if (updateBusy) return;
+    if (!/\.exe$/i.test(file.name || "")) {
+      showUpdateMessage("Choose the VoidCTRL.exe file you downloaded.", "error");
+      return;
+    }
+    updateBusy = "upload";
+    updateMessage = { text: "Installing the new version…" };
+    renderSettings();
+    try {
+      const res = await fetch("/api/update/install", {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream" },
+        body: file,
+        cache: "no-store",
+      });
+      await handleUpdateResponse(res);
+    } catch {
+      showUpdateMessage("Cannot reach VoidCtrl. Check that it is still open.", "error");
+    }
+  }
+
+  // After an update restart, the page reconnects to the new copy.
+  function markUpdateIfRestarted() {
+    try {
+      if (sessionStorage.getItem(UPDATE_FLAG) !== "1") return;
+      sessionStorage.removeItem(UPDATE_FLAG);
+    } catch {
+      return;
+    }
+    updateBusy = null;
+    updateInfo = null;
+    updateMessage = { text: "VoidCtrl updated to the new version." };
+    toast("VoidCtrl updated to the new version.", "success", "update", 4000);
+    const dialog = $("#settings-dialog");
+    if (dialog && dialog.open && settingsTab === "general") {
+      updateLoading = false;
+      renderSettings();
+    }
+  }
+
   function settingsGeneralHtml() {
     let html = "";
     if (isLocal) {
@@ -4420,6 +4591,7 @@
         </div>
       </div>`;
     }
+    if (isLocal && !STANDALONE) html += settingsUpdatesHtml();
     const mode = STANDALONE ? "Standalone phone" : isLocal ? "Desktop host" : "Phone remote";
     const bridge = window.VoidCTRLNative;
     html += `<div class="settings-block">
@@ -4530,6 +4702,24 @@
       void copyPhoneLink();
       return;
     }
+    if (event.target.closest("#set-update-now")) {
+      void startUpdateFromLink();
+      return;
+    }
+    if (event.target.closest("#set-update-save")) {
+      void saveUpdateLink();
+      return;
+    }
+    if (event.target.closest("#set-update-file-btn")) {
+      const input = $("#set-update-file");
+      if (input) input.click();
+      return;
+    }
+    if (event.target.closest("#set-update-refresh")) {
+      updateInfo = null;
+      renderSettings();
+      return;
+    }
     const themePick = event.target.closest("[data-set-theme]");
     if (themePick) setTheme(themePick.dataset.setTheme);
   }
@@ -4537,6 +4727,12 @@
   function handleSettingsChange(event) {
     if (!state) return;
     const el = event.target;
+    if (el.id === "set-update-file") {
+      const file = el.files && el.files[0];
+      el.value = "";
+      if (file) void startUpdateFromFile(file);
+      return;
+    }
     if (el.id === "set-port-select") {
       void saveConfig({ portName: el.value || null });
       return;
