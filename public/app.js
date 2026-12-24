@@ -4447,7 +4447,7 @@
         <input id="set-update-url" class="text-input" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="${escapeHtml(info.defaultUpdateUrl || "")}" value="${escapeHtml(info.updateUrl || "")}">
         <button type="button" class="btn btn-small" id="set-update-save"${locked ? " disabled" : ""}>Save link</button>
       </div>
-      <p class="hint">Update now downloads VoidCTRL.exe from this link. Clear the field to use the default link.</p>
+      <p class="hint">Update now downloads VoidCTRL.exe from this link. The default link is the exe in the GitHub repo. Clear the field to use the default link.</p>
       <div class="settings-row">
         <div class="settings-row-copy"><strong>Downloaded file?</strong><span>Pick a VoidCTRL.exe you downloaded, for example from the chat.</span></div>
         <button type="button" class="btn btn-small" id="set-update-file-btn"${locked ? " disabled" : ""}>Install from file</button>

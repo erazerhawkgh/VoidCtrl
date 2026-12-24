@@ -11,6 +11,8 @@ VoidCTRL is a desktop host and phone remote for MIDI control. Use pads for clips
 
 ### Desktop app (Windows)
 
+Download the latest `VoidCTRL.exe` from GitHub: [VoidCTRL.exe](https://github.com/erazerhawkgh/VoidCtrl/raw/main/public/VoidCTRL.exe). Put it in a folder of your choice and keep the `data` folder next to it. If you already have VoidCtrl, use **Settings → General → Updates → Update now** instead.
+
 1. Double-click `dist\VoidCTRL.exe`, or double-click `start-voidctrl.cmd`.
 2. VoidCTRL opens in your browser at `http://localhost:4310`.
 3. If Windows Firewall asks, allow VoidCTRL on **private networks**. The phone needs this.
@@ -155,7 +157,7 @@ Phones are remote controls. You can change layouts, add layouts, and change MIDI
 
 Open **Settings → General → Updates** in the desktop app to install a newer version without losing data.
 
-- **Update now** downloads the new `VoidCTRL.exe` from the update link, replaces the app file, and restarts VoidCtrl. The default link is `https://github.com/erazerhawkgh/VoidCtrl/releases/latest/download/VoidCTRL.exe`. Publish a GitHub release with `VoidCTRL.exe` as the asset, or paste another direct link in **Update link** and press **Save link**. The environment variable `VOIDCTRL_UPDATE_URL` overrides both.
+- **Update now** downloads the new `VoidCTRL.exe` from the update link, replaces the app file, and restarts VoidCtrl. The default link is `https://github.com/erazerhawkgh/VoidCtrl/raw/main/public/VoidCTRL.exe`, the exe stored in the GitHub repo. To publish a new version, replace `public/VoidCTRL.exe` on `main`. You can also paste another direct link in **Update link** and press **Save link**. The environment variable `VOIDCTRL_UPDATE_URL` overrides both.
 - **Install from file** installs a `VoidCTRL.exe` you already downloaded, for example from the chat.
 - An update replaces only the app file (`VoidCTRL.exe`). The `data` folder next to it (`config.json`, `dmx.json`) is not touched. The previous copy is kept as `VoidCTRL.old.exe`.
 - When the new file is the same as the running app, VoidCtrl says "You already have the latest version."

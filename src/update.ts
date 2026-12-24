@@ -7,8 +7,7 @@ import path from "node:path";
 export const APP_VERSION = "1.0.0";
 
 /** Where "Update now" downloads the newest VoidCTRL.exe when no other link is set. */
-export const DEFAULT_UPDATE_URL =
-  "https://github.com/erazerhawkgh/VoidCtrl/releases/latest/download/VoidCTRL.exe";
+export const DEFAULT_UPDATE_URL = "https://github.com/erazerhawkgh/VoidCtrl/raw/main/public/VoidCTRL.exe";
 
 export const UPDATE_URL_MAX = 500;
 export const MIN_UPDATE_BYTES = 20_000_000;

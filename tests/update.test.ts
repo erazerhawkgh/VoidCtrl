@@ -34,7 +34,7 @@ describe("update link", () => {
     expect(normalizeUpdateUrl(" https://example.com/VoidCTRL.exe ")).toBe("https://example.com/VoidCTRL.exe");
     expect(normalizeUpdateUrl("http://192.168.1.20:8080/VoidCTRL.exe")).toBe("http://192.168.1.20:8080/VoidCTRL.exe");
     expect(normalizeUpdateUrl(DEFAULT_UPDATE_URL)).toBe(DEFAULT_UPDATE_URL);
-    expect(DEFAULT_UPDATE_URL).toContain("/releases/latest/download/VoidCTRL.exe");
+    expect(DEFAULT_UPDATE_URL).toBe("https://github.com/erazerhawkgh/VoidCtrl/raw/main/public/VoidCTRL.exe");
     expect(normalizeUpdateUrl("ftp://example.com/VoidCTRL.exe")).toBeNull();
     expect(normalizeUpdateUrl("example.com/VoidCTRL.exe")).toBeNull();
     expect(normalizeUpdateUrl("https://example.com/a b.exe")).toBeNull();
