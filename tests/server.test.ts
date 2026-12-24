@@ -3,6 +3,8 @@ import dgram from "node:dgram";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { dmxFeatureEnabled } from "../src/dmx/feature.ts";
+import { APP_VERSION, DEFAULT_UPDATE_URL } from "../src/update.ts";
 
 const root = path.resolve(import.meta.dir, "..");
 
@@ -765,5 +767,139 @@ describe("VoidCTRL server", () => {
     expect(missingApi.status).toBe(404);
     const traversal = await fetch(`${base}/..%2f..%2fpackage.json`);
     expect(traversal.status).toBe(404);
+  });
+
+  test("has the DMX feature on by default", async () => {
+    const state = await getState();
+    expect(state.features.dmx).toBe(true);
+    expect((await fetch(`${base}/dmx`)).status).toBe(200);
+    expect((await fetch(`${base}/api/dmx/state`)).status).toBe(200);
+  });
+});
+
+describe("update settings", () => {
+  test("saves the update link, reports status, and refuses updates from source", async () => {
+    const initial = (await (await fetch(`${base}/api/update/status`)).json()) as any;
+    expect(initial.ok).toBe(true);
+    expect(initial.packaged).toBe(false);
+    expect(initial.version).toBe(APP_VERSION);
+    expect(typeof initial.build).toBe("string");
+    expect(initial.updateUrl).toBe(DEFAULT_UPDATE_URL);
+
+    const bad = await sendJson("/api/config", { updateUrl: "ftp://example.com/VoidCTRL.exe" }, "PUT");
+    expect(bad.status).toBe(400);
+    expect(bad.body.error).toContain("https://");
+
+    const good = await sendJson("/api/config", { updateUrl: "https://example.com/VoidCTRL.exe" }, "PUT");
+    expect(good.status).toBe(200);
+    const saved = (await (await fetch(`${base}/api/update/status`)).json()) as any;
+    expect(saved.updateUrl).toBe("https://example.com/VoidCTRL.exe");
+
+    // The link is kept with the other settings, so an update does not reset it.
+    const stored = JSON.parse(readFileSync(path.join(tempDir, "config.json"), "utf8"));
+    expect(stored.updateUrl).toBe("https://example.com/VoidCTRL.exe");
+
+    const reset = await sendJson("/api/config", { updateUrl: "" }, "PUT");
+    expect(reset.status).toBe(200);
+    expect(((await (await fetch(`${base}/api/update/status`)).json()) as any).updateUrl).toBe(DEFAULT_UPDATE_URL);
+
+    // A server started from source cannot replace itself.
+    const install = await sendJson("/api/update/install", { source: "link" });
+    expect(install.status).toBe(400);
+    expect(install.body.error).toContain("desktop app");
+  });
+});
+
+describe("DMX feature switch", () => {
+  test("reads the off values and the --no-dmx flag", () => {
+    expect(dmxFeatureEnabled([], {})).toBe(true);
+    expect(dmxFeatureEnabled([], { VOIDCTRL_DMX: "on" })).toBe(true);
+    expect(dmxFeatureEnabled(["--no-dmx"], {})).toBe(false);
+    expect(dmxFeatureEnabled([], { VOIDCTRL_DMX: "off" })).toBe(false);
+    expect(dmxFeatureEnabled([], { VOIDCTRL_DMX: " OFF " })).toBe(false);
+  });
+
+  test("turns off the DMX page, API, and engine together", async () => {
+    const offDir = mkdtempSync(path.join(tmpdir(), "voidctrl-dmx-off-"));
+    const offPort = await findFreePort();
+    const offBase = `http://127.0.0.1:${offPort}`;
+    const proc = Bun.spawn(
+      [
+        process.execPath,
+        "run",
+        path.join(root, "src", "server.ts"),
+        "--no-open",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        String(offPort),
+      ],
+      {
+        cwd: root,
+        env: { ...process.env, VOIDCTRL_DATA_DIR: offDir, VOIDCTRL_DMX: "off" },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    try {
+      const deadline = Date.now() + 10_000;
+      let ready = false;
+      while (Date.now() < deadline) {
+        try {
+          if ((await fetch(`${offBase}/api/state`)).ok) {
+            ready = true;
+            break;
+          }
+        } catch {
+          // Not ready yet.
+        }
+        await Bun.sleep(80);
+      }
+      expect(ready).toBe(true);
+
+      const stateBody = (await (await fetch(`${offBase}/api/state`)).json()) as any;
+      expect(stateBody.state.features.dmx).toBe(false);
+
+      // The DMX page shows the off page on every spelling, and its files are blocked.
+      for (const pathname of ["/dmx", "/dmx/", "/dmx.html", "/DMX"]) {
+        const page = await fetch(`${offBase}${pathname}`);
+        expect(page.status).toBe(403);
+        expect(await page.text()).toContain("DMX feature turned off");
+      }
+      for (const pathname of ["/dmx.css", "/dmx.js"]) {
+        expect((await fetch(`${offBase}${pathname}`)).status).toBe(404);
+      }
+
+      // The DMX API does not exist while the switch is off.
+      expect((await fetch(`${offBase}/api/dmx/state`)).status).toBe(404);
+      expect((await fetch(`${offBase}/api/dmx/library`)).status).toBe(404);
+      const action = await fetch(`${offBase}/api/dmx/action`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "setOutput", enabled: true }),
+      });
+      expect(action.status).toBe(404);
+
+      // The MIDI controller still works, but the socket sends no DMX messages.
+      const ws = new WebSocket(`${offBase.replace(/^http/, "ws")}/ws`);
+      const received: any[] = [];
+      ws.onmessage = (event) => received.push(JSON.parse(String(event.data)));
+      await new Promise<void>((resolve, reject) => {
+        ws.onopen = () => resolve();
+        ws.onerror = () => reject(new Error("WebSocket failed to open."));
+      });
+      await Bun.sleep(300);
+      expect(received.some((message) => message.type === "dmx" || message.type === "dmx-status")).toBe(false);
+      expect(received.some((message) => message.type === "state")).toBe(true);
+      ws.close();
+
+      // Art-Net did not start: the saved output setting stays off.
+      const saved = JSON.parse(readFileSync(path.join(offDir, "dmx.json"), "utf8"));
+      expect(saved.output.enabled).toBe(false);
+    } finally {
+      proc.kill();
+      await proc.exited;
+      rmSync(offDir, { recursive: true, force: true });
+    }
   });
 });

@@ -4,6 +4,12 @@ dist/
 *.log
 .DS_Store
 
+# Local Windows build copied in for the download link; publish releases instead
+public/VoidCTRL.exe
+
+# Screenshots and scratch test folders
+out/
+
 # Local tool folders
 .freebuff/
 .cloud-attachments/

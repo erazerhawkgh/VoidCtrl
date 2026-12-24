@@ -11,7 +11,8 @@
     "test": "bun test",
     "check": "bun run typecheck && bun test",
     "icons": "bun run scripts/generate-icons.ts",
-    "build:desktop": "bun run scripts/build-desktop.ts"
+    "build:desktop": "bun run scripts/build-desktop.ts",
+    "build:win": "bun run scripts/build-desktop.ts --windows"
   },
   "dependencies": {
     "qrcode": "^1.5.4"

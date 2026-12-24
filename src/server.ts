@@ -1,8 +1,8 @@
 import dgram from "node:dgram";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { hostname, networkInterfaces } from "node:os";
 import path from "node:path";
-import type { ServerWebSocket } from "bun";
+import type { FileSink, ServerWebSocket } from "bun";
 import QRCode from "qrcode";
 import { authorizeRequest, type Auth } from "./auth.ts";
 import {
@@ -30,6 +30,20 @@ import {
 import { EMBEDDED_PUBLIC } from "./embedded-assets.ts";
 import { MidiOutput, type MidiPort } from "./midi.ts";
 import { OscOutput } from "./osc.ts";
+import { DmxEngine } from "./dmx/engine.ts";
+import { dmxFeatureEnabled } from "./dmx/feature.ts";
+import { fixtureLibraryCatalog } from "./dmx/fixture-library.ts";
+import { createDefaultDmxState, normalizeDmxState, type DmxState } from "./dmx/model.ts";
+import {
+  APP_VERSION,
+  buildUpdateScript,
+  DEFAULT_UPDATE_URL,
+  fileSha256,
+  MAX_UPDATE_BYTES,
+  normalizeUpdateUrl,
+  updatePaths,
+  validateUpdateExecutable,
+} from "./update.ts";
 
 function argValue(flag: string): string | undefined {
   const index = process.argv.indexOf(flag);
@@ -43,6 +57,8 @@ const requestedPort = Number(argValue("--port") ?? process.env.VOIDCTRL_PORT ?? 
 let port =
   Number.isInteger(requestedPort) && requestedPort >= 1 && requestedPort <= 65535 ? requestedPort : 4310;
 const bindHost = argValue("--host") ?? process.env.VOIDCTRL_HOST ?? "0.0.0.0";
+// One switch for the DMX feature. See src/dmx/feature.ts.
+const dmxEnabled = dmxFeatureEnabled();
 
 const devPublicDir = path.resolve(import.meta.dir, "..", "public");
 const packaged = !existsSync(path.join(devPublicDir, "index.html"));
@@ -54,6 +70,7 @@ const dataDir = path.resolve(
   process.env.VOIDCTRL_DATA_DIR ?? (packaged ? path.join(exeDir, "data") : path.join(devPublicDir, "..", "data")),
 );
 const configPath = path.join(dataDir, "config.json");
+const dmxPath = path.join(dataDir, "dmx.json");
 
 function saveConfigFile(value: Config): void {
   mkdirSync(dataDir, { recursive: true });
@@ -92,6 +109,33 @@ function loadConfig(): Config {
   }
 }
 
+function saveDmxFile(value: DmxState): void {
+  try {
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(dmxPath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+  } catch (error) {
+    console.error("Could not save DMX settings:", error);
+  }
+}
+
+function loadDmxConfig(): DmxState {
+  if (!existsSync(dmxPath)) {
+    const fresh = createDefaultDmxState();
+    saveDmxFile(fresh);
+    return fresh;
+  }
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(dmxPath, "utf8"));
+    return normalizeDmxState(parsed);
+  } catch (error) {
+    console.warn("Could not read dmx.json. VoidCtrl DMX will start with a fresh demo rig.");
+    console.warn(error);
+    const fresh = createDefaultDmxState();
+    saveDmxFile(fresh);
+    return fresh;
+  }
+}
+
 let config = loadConfig();
 
 // Choosing MadMapper brings up a compact layout: 16 cue pads and 4 knobs.
@@ -124,6 +168,16 @@ ensureMadMapperDeck();
 
 const midi = new MidiOutput();
 const osc = new OscOutput();
+const dmx = new DmxEngine({
+  state: loadDmxConfig(),
+  save: (state) => saveDmxFile(state),
+  onConfig: () => {
+    if (dmxEnabled) broadcast(dmxMessage());
+  },
+  onStatus: (status) => {
+    if (dmxEnabled) broadcast({ type: "dmx-status", status });
+  },
+});
 const hostLabel = hostname();
 const startedAt = Date.now();
 
@@ -203,7 +257,7 @@ function refreshMidi(): boolean {
 }
 
 function missingPortMessage(): string {
-  if (!midi.supported) return "MIDI output needs the Windows desktop app.";
+  if (!midi.supported) return "MIDI output needs the Windows desktop app and a virtual port such as loopMIDI.";
   if (!portsCache.some((item) => isLoopbackPortName(item.name))) {
     return 'No loopback MIDI port found. Open loopMIDI and create a port named "VoidCTRL".';
   }
@@ -332,6 +386,7 @@ function buildState() {
     protocol: config.protocol,
     templates: LAYOUT_TEMPLATES,
     maxScenes: MAX_SCENES,
+    features: { dmx: dmxEnabled },
     destinations: config.destinations,
     decks: config.decks,
     scenes: config.scenes,
@@ -374,6 +429,10 @@ function broadcast(message: unknown): void {
 
 function broadcastState(): void {
   broadcast({ type: "state", state: buildState() });
+}
+
+function dmxMessage(): Record<string, unknown> {
+  return { type: "dmx", state: dmx.snapshot(), status: dmx.status() };
 }
 
 function sendSocketError(ws: Ws, requestId: unknown, error: string, extra?: Record<string, unknown>): void {
@@ -813,6 +872,19 @@ async function handleConfigPut(request: Request): Promise<Response> {
     next.destinations = checkedDestinations.destinations;
   }
 
+  if ("updateUrl" in body) {
+    const raw = typeof body.updateUrl === "string" ? body.updateUrl.trim() : "";
+    if (!raw) {
+      next.updateUrl = DEFAULT_UPDATE_URL;
+    } else {
+      const link = normalizeUpdateUrl(raw);
+      if (!link) {
+        return json({ ok: false, error: "Enter a full update link that starts with https:// or http://." }, 400);
+      }
+      next.updateUrl = link;
+    }
+  }
+
   // Resolume listens on port 7000 by default, MadMapper on 8010. Move the port
   // with the target or when OSC is turned on, but keep a custom port as it is.
   const knownDefaults = new Set(Object.values(DEFAULT_OSC_PORTS));
@@ -942,6 +1014,260 @@ async function handleCreateLayout(request: Request): Promise<Response> {
   return json({ ok: true, youAreLocal: true, deckId: created.deck.id, state: buildState() });
 }
 
+// ---------------------------------------------------------------------------
+// Self-update: Settings -> General -> Updates
+// ---------------------------------------------------------------------------
+
+// The app window is a separate browser process. Its debug port lets the update close it.
+let appWindowPort: number | null = null;
+let updateInProgress = false;
+let runningHashPromise: Promise<string> | null = null;
+
+/** Full SHA-256 of the running app file. "Update now" uses it to skip identical files. */
+function runningAppHash(): Promise<string> {
+  if (!runningHashPromise) {
+    runningHashPromise = fileSha256(process.execPath).catch(() => "");
+  }
+  return runningHashPromise;
+}
+
+/** Link used by "Update now": env override, saved setting, or the built-in default. */
+function effectiveUpdateUrl(): string {
+  return (
+    normalizeUpdateUrl(process.env.VOIDCTRL_UPDATE_URL) ??
+    normalizeUpdateUrl(config.updateUrl) ??
+    DEFAULT_UPDATE_URL
+  );
+}
+
+function removeFile(filePath: string): void {
+  try {
+    unlinkSync(filePath);
+  } catch {
+    // Already gone.
+  }
+}
+
+async function readPrefix(filePath: string, bytes: number): Promise<Uint8Array> {
+  const buffer = Buffer.alloc(bytes);
+  const fd = openSync(filePath, "r");
+  try {
+    readSync(fd, buffer, 0, bytes, 0);
+  } finally {
+    closeSync(fd);
+  }
+  return buffer;
+}
+
+/** Streams an upload or download to a file, with a size limit. */
+async function saveUpdateBody(
+  body: ReadableStream<Uint8Array> | null,
+  dest: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!body) return { ok: false, error: "The update file is empty." };
+  let writer: FileSink;
+  try {
+    writer = Bun.file(dest).writer();
+  } catch {
+    return {
+      ok: false,
+      error: "Could not save the update next to VoidCtrl. Move VoidCtrl to a folder you can write to, for example Documents.",
+    };
+  }
+  const reader = body.getReader();
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_UPDATE_BYTES) {
+        await reader.cancel();
+        await writer.end();
+        removeFile(dest);
+        return { ok: false, error: "The update file is too large." };
+      }
+      writer.write(value);
+    }
+  } catch {
+    try {
+      await writer.end();
+    } catch {
+      // The sink is already closed.
+    }
+    removeFile(dest);
+    return { ok: false, error: "The download stopped before it finished. Try again." };
+  }
+  await writer.end();
+  return { ok: true };
+}
+
+async function updateStatusResponse(): Promise<Response> {
+  const hash = await runningAppHash();
+  return json({
+    ok: true,
+    packaged,
+    version: APP_VERSION,
+    build: hash ? hash.slice(0, 8) : "unknown",
+    platform: process.platform,
+    updateUrl: effectiveUpdateUrl(),
+    defaultUpdateUrl: DEFAULT_UPDATE_URL,
+    hasPublicFolder: packaged && existsSync(path.join(exeDir, "public")),
+    restarting: updateInProgress,
+  });
+}
+
+async function handleUpdateInstall(request: Request): Promise<Response> {
+  if (!packaged) {
+    return json({ ok: false, error: "Updates only work in the desktop app (VoidCtrl.exe)." }, 400);
+  }
+  if (updateInProgress) {
+    return json({ ok: false, error: "An update is already in progress. VoidCtrl is restarting." }, 409);
+  }
+
+  const paths = updatePaths(process.platform, process.execPath);
+  const contentType = (request.headers.get("content-type") || "").toLowerCase();
+  const fromLink = contentType.includes("application/json");
+
+  if (fromLink) {
+    const parsed = await readJsonBody(request);
+    if (!parsed.ok) return json({ ok: false, error: parsed.error }, 400);
+    const link = normalizeUpdateUrl(parsed.body.url) ?? effectiveUpdateUrl();
+    let response: Response;
+    try {
+      response = await fetch(link, {
+        redirect: "follow",
+        signal: AbortSignal.timeout(180_000),
+        headers: { "user-agent": `VoidCtrl/${APP_VERSION}` },
+      });
+    } catch {
+      return json(
+        { ok: false, error: "Could not reach the update link. Check the internet connection and the link." },
+        502,
+      );
+    }
+    if (!response.ok) {
+      return json(
+        { ok: false, error: `The update link did not work (HTTP ${response.status}). Check the update link.` },
+        502,
+      );
+    }
+    const declared = Number(response.headers.get("content-length") || "");
+    if (Number.isFinite(declared) && declared > MAX_UPDATE_BYTES) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        // Nothing to cancel.
+      }
+      return json({ ok: false, error: "The update file is too large." }, 400);
+    }
+    const saved = await saveUpdateBody(response.body, paths.newPath);
+    if (!saved.ok) return json({ ok: false, error: saved.error }, 502);
+  } else {
+    const declared = Number(request.headers.get("content-length") || "");
+    if (Number.isFinite(declared) && declared > MAX_UPDATE_BYTES) {
+      return json({ ok: false, error: "The update file is too large." }, 400);
+    }
+    const saved = await saveUpdateBody(request.body, paths.newPath);
+    if (!saved.ok) return json({ ok: false, error: saved.error }, 400);
+  }
+
+  // The file must look like an app for this computer before it replaces VoidCtrl.
+  let size = 0;
+  try {
+    size = statSync(paths.newPath).size;
+  } catch {
+    return json({ ok: false, error: "The update file was not saved." }, 500);
+  }
+  const problem = validateUpdateExecutable(await readPrefix(paths.newPath, 4096), size, process.platform);
+  if (problem) {
+    removeFile(paths.newPath);
+    return json({ ok: false, error: problem }, 400);
+  }
+
+  const [nextHash, currentHash] = await Promise.all([fileSha256(paths.newPath), runningAppHash()]);
+  if (currentHash && nextHash === currentHash) {
+    removeFile(paths.newPath);
+    return json({ ok: true, upToDate: true, message: "You already have the latest version." });
+  }
+
+  // Linux and macOS need the executable bit on the downloaded file.
+  if (process.platform !== "win32") {
+    try {
+      chmodSync(paths.newPath, 0o755);
+    } catch {
+      // The start attempt below reports a useful error.
+    }
+  }
+
+  // The helper waits for this process to exit, swaps the exe, keeps a backup,
+  // and starts the new copy. It never touches the data folder.
+  const script = buildUpdateScript({
+    platform: process.platform,
+    pid: process.pid,
+    oldPath: process.execPath,
+    newPath: paths.newPath,
+    backupPath: paths.backupPath,
+    scriptPath: paths.scriptPath,
+    args: process.argv.slice(2),
+  });
+  try {
+    writeFileSync(paths.scriptPath, script, { encoding: "utf8", mode: 0o755 });
+    const helper =
+      process.platform === "win32"
+        ? Bun.spawn(["wscript.exe", "//B", "//Nologo", paths.scriptPath], {
+            stdio: ["ignore", "ignore", "ignore"],
+            windowsHide: true,
+          })
+        : Bun.spawn(["/bin/sh", paths.scriptPath], { stdio: ["ignore", "ignore", "ignore"] });
+    helper.unref();
+  } catch {
+    removeFile(paths.scriptPath);
+    removeFile(paths.newPath);
+    return json(
+      { ok: false, error: "Could not start the update. Move VoidCtrl to a folder you can write to, for example Documents." },
+      500,
+    );
+  }
+
+  updateInProgress = true;
+  setTimeout(() => {
+    void finishUpdateRestart();
+  }, 900);
+  return json({
+    ok: true,
+    restarting: true,
+    message: "VoidCtrl is installing the update and will restart in a moment.",
+  });
+}
+
+/** Closes this app's own app window (Edge/Chrome app mode), when one is open. */
+async function closeAppWindow(): Promise<void> {
+  if (!appWindowPort) return;
+  try {
+    const response = await fetch(`http://127.0.0.1:${appWindowPort}/json/list`, {
+      signal: AbortSignal.timeout(800),
+    });
+    const list: unknown = await response.json();
+    if (!Array.isArray(list)) return;
+    for (const target of list) {
+      if (!target || typeof target !== "object") continue;
+      const item = target as { type?: unknown; id?: unknown };
+      if (item.type !== "page" || typeof item.id !== "string") continue;
+      await fetch(`http://127.0.0.1:${appWindowPort}/json/close/${item.id}`, {
+        signal: AbortSignal.timeout(800),
+      }).catch(() => undefined);
+    }
+  } catch {
+    // The app window may already be closed.
+  }
+}
+
+async function finishUpdateRestart(): Promise<void> {
+  await closeAppWindow();
+  shutdown();
+}
+
 async function handleApi(request: Request, url: URL, server: IpServer): Promise<Response> {
   const auth = authorize(request, url, server);
   if (!auth.ok) {
@@ -949,6 +1275,18 @@ async function handleApi(request: Request, url: URL, server: IpServer): Promise<
   }
 
   const route = `${request.method} ${url.pathname}`;
+
+  if (url.pathname.startsWith("/api/update/")) {
+    if (!auth.local) return json({ ok: false, error: "Updates can only be started on the desktop app." }, 403);
+    if (route === "GET /api/update/status") return updateStatusResponse();
+    if (route === "POST /api/update/install") return handleUpdateInstall(request);
+    return json({ ok: false, error: "Not found." }, 404);
+  }
+
+  // The DMX API is part of the DMX feature switch. When it is off, these paths do not exist.
+  if (!dmxEnabled && url.pathname.startsWith("/api/dmx/")) {
+    return json({ ok: false, error: "Not found." }, 404);
+  }
 
   if (route === "GET /api/state") {
     if (url.searchParams.get("refresh") === "1" && auth.local) {
@@ -1023,6 +1361,26 @@ async function handleApi(request: Request, url: URL, server: IpServer): Promise<
     return json({ ok: true, youAreLocal: auth.local, state: buildState() });
   }
 
+  if (route === "GET /api/dmx/state") {
+    return json({ ok: true, youAreLocal: auth.local, state: dmx.snapshot(), status: dmx.status() });
+  }
+
+  if (route === "GET /api/dmx/library") {
+    return json({ ok: true, ...fixtureLibraryCatalog() });
+  }
+
+  if (route === "POST /api/dmx/action") {
+    // Any paired device may operate DMX, like the pads and faders on the phone remote.
+    const parsed = await readJsonBody(request);
+    if (!parsed.ok) return json({ ok: false, error: parsed.error }, 400);
+    const action = typeof parsed.body.action === "string" ? parsed.body.action : "";
+    const payload = { ...parsed.body };
+    delete payload.action;
+    const result = dmx.applyAction(action, payload);
+    if (!result.ok) return json({ ok: false, error: result.error }, 400);
+    return json({ ok: true, youAreLocal: true, result, state: dmx.snapshot(), status: dmx.status() });
+  }
+
   return json({ ok: false, error: "Not found." }, 404);
 }
 
@@ -1041,6 +1399,30 @@ const MIME_TYPES: Record<string, string> = {
   ".txt": "text/plain; charset=utf-8",
 };
 
+/** Shown at /dmx when the DMX feature switch is off. It has no external files. */
+function dmxDisabledPage(): Response {
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>VoidCtrl DMX</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b0c10;color:#e9ecf1;font:16px/1.5 system-ui,sans-serif;text-align:center;padding:24px}a{color:#b388ff}h1{font-size:1.4rem;margin:0 0 8px}p{margin:6px 0}</style>
+</head>
+<body>
+<main>
+<h1>VoidCtrl DMX is off</h1>
+<p>This copy of VoidCtrl has the DMX feature turned off.</p>
+<p><a href="/">Back to VoidCtrl</a></p>
+</main>
+</body>
+</html>`;
+  return new Response(html, {
+    status: 403,
+    headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+  });
+}
+
 function serveStatic(pathname: string, method: string): Response {
   let decoded: string;
   try {
@@ -1049,11 +1431,20 @@ function serveStatic(pathname: string, method: string): Response {
     return new Response("Bad request", { status: 400 });
   }
   if (decoded === "/") decoded = "/index.html";
+  if (decoded === "/dmx" || decoded === "/dmx/") decoded = "/dmx.html";
 
   const filePath = path.resolve(publicDir, `.${decoded}`);
   const rootPrefix = publicDir.endsWith(path.sep) ? publicDir : `${publicDir}${path.sep}`;
   if (filePath !== publicDir && !filePath.startsWith(rootPrefix)) {
     return new Response("Not found", { status: 404 });
+  }
+
+  // The DMX page and its files are part of the DMX feature switch.
+  // Lowercase so /DMX cannot reach them on Windows.
+  if (!dmxEnabled) {
+    const lower = decoded.toLowerCase();
+    if (lower === "/dmx" || lower === "/dmx/" || lower === "/dmx.html") return dmxDisabledPage();
+    if (lower === "/dmx.css" || lower === "/dmx.js") return new Response("Not found", { status: 404 });
   }
 
   const headers: Record<string, string> = {
@@ -1291,6 +1682,7 @@ async function startServer() {
       return Bun.serve<WsData>({
   hostname: bindHost,
   port,
+  maxRequestBodySize: MAX_UPDATE_BYTES + 8 * 1024 * 1024,
   async fetch(request, srv) {
     const url = new URL(request.url);
 
@@ -1316,6 +1708,13 @@ async function startServer() {
     open(ws) {
       clients.add(ws);
       broadcastState();
+      if (dmxEnabled) {
+        try {
+          ws.send(JSON.stringify(dmxMessage()));
+        } catch {
+          // The client may have closed already.
+        }
+      }
     },
     close(ws) {
       clients.delete(ws);
@@ -1347,6 +1746,7 @@ async function startServer() {
 
 const server = await startServer();
 
+if (dmxEnabled) dmx.start();
 refreshMidi();
 await refreshPairing(true);
 if (bindHost === "0.0.0.0" || bindHost === "::") startDiscovery();
@@ -1381,10 +1781,23 @@ if (config.protocol === "osc") {
 if (config.protocol === "midi" && midi.supported && !portsCache.some((item) => isLoopbackPortName(item.name))) {
   console.log("  Need a virtual MIDI port? Install loopMIDI: https://www.tobias-erichsen.de/software/loopmidi.html");
 }
+if (dmxEnabled) {
+  console.log(`  VoidCtrl DMX: ${localUrl()}/dmx`);
+  if (dmx.state.output.enabled) {
+    console.log(
+      `  Art-Net: universe ${dmx.state.output.universe + 1}, sending to ${dmx.state.output.host}:${dmx.state.output.port} at ${dmx.state.output.fps} fps`,
+    );
+  } else {
+    console.log("  Art-Net: off. Turn it on in VoidCtrl DMX.");
+  }
+} else {
+  console.log("  VoidCtrl DMX: off (VOIDCTRL_DMX=off or --no-dmx).");
+}
 console.log("");
 
 setTimeout(() => {
   const watchPort = openBrowser(localUrl());
+  appWindowPort = watchPort;
   if (watchPort) {
     // Stop the local server when the user closes the app window.
     void watchAppWindow(watchPort);
@@ -1403,6 +1816,7 @@ function shutdown(): void {
   } catch {
     // Server may already be closed.
   }
+  dmx.stop();
   midi.close();
   osc.close();
   process.exit(0);
@@ -1417,4 +1831,5 @@ process.on("exit", () => {
   }
   midi.close();
   osc.close();
+  dmx.stop();
 });
