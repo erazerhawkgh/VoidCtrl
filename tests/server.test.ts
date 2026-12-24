@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import dgram from "node:dgram";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { createDeckFromTemplate, defaultConfig } from "../src/config.ts";
 
 const root = path.resolve(import.meta.dir, "..");
 
@@ -765,5 +766,76 @@ describe("VoidCTRL server", () => {
     expect(missingApi.status).toBe(404);
     const traversal = await fetch(`${base}/..%2f..%2fpackage.json`);
     expect(traversal.status).toBe(404);
+  });
+
+  test("keeps a saved 20-control MadMapper deck when the server restarts", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "voidctrl-madmapper-"));
+    const probePort = await findFreePort();
+    const seeded = defaultConfig();
+    const created = createDeckFromTemplate("madmapper", "MadMapper", seeded.decks);
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    created.deck.controls[0].id = "c_keep_me";
+    created.deck.controls[0].size = "custom";
+    created.deck.controls[0].width = 180;
+    created.deck.controls[0].height = 140;
+    created.deck.controls[0].x = 44;
+    created.deck.controls[0].y = 88;
+    writeFileSync(
+      path.join(dir, "config.json"),
+      JSON.stringify({
+        ...seeded,
+        target: "madmapper",
+        protocol: "osc",
+        oscPort: 8010,
+        decks: [...seeded.decks, created.deck],
+      }),
+    );
+    const proc = Bun.spawn(
+      [
+        process.execPath,
+        "run",
+        path.join(root, "src", "server.ts"),
+        "--no-open",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        String(probePort),
+      ],
+      {
+        cwd: root,
+        env: { ...process.env, VOIDCTRL_DATA_DIR: dir, VOIDCTRL_DMX: "off" },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    try {
+      let state: any = null;
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline) {
+        try {
+          const response = await fetch(`http://127.0.0.1:${probePort}/api/state`);
+          if (response.ok) {
+            state = ((await response.json()) as any).state;
+            break;
+          }
+        } catch {
+          // Not ready yet.
+        }
+        await Bun.sleep(80);
+      }
+      expect(state).not.toBeNull();
+      const mm = state.decks.find((deck: any) => deck.template === "madmapper");
+      expect(mm.id).toBe(created.deck.id);
+      expect(mm.controls).toHaveLength(20);
+      expect(mm.controls[0].id).toBe("c_keep_me");
+      expect(mm.controls[0].width).toBe(180);
+      expect(mm.controls[0].x).toBe(44);
+      expect(mm.controls[0].y).toBe(88);
+    } finally {
+      proc.kill();
+      await proc.exited;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

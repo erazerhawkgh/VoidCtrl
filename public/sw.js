@@ -1,9 +1,13 @@
-const CACHE = "voidctrl-shell-v32";
+const CACHE = "voidctrl-shell-v41";
 const ASSETS = [
   "/",
   "/index.html",
   "/styles.css",
   "/app.js",
+  "/dmx",
+  "/dmx.html",
+  "/dmx.css",
+  "/dmx.js",
   "/manifest.webmanifest",
   "/fonts/space-grotesk-latin.woff2",
   "/fonts/jetbrains-mono-latin.woff2",
@@ -20,7 +24,8 @@ self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
       .open(CACHE)
-      .then((cache) => cache.addAll(ASSETS))
+      // Skip files the server blocks, such as DMX files when the feature is off.
+      .then((cache) => Promise.all(ASSETS.map((asset) => cache.add(asset).catch(() => {}))))
       .then(() => self.skipWaiting()),
   );
 });
@@ -55,7 +60,7 @@ self.addEventListener("fetch", (event) => {
         const cached = await cache.match(request);
         if (cached) return cached;
         if (request.mode === "navigate") {
-          const shell = await cache.match("/index.html");
+          const shell = await cache.match(url.pathname.startsWith("/dmx") ? "/dmx.html" : "/index.html");
           if (shell) return shell;
         }
         return new Response("VoidCTRL is offline. Start the desktop app to reconnect.", {

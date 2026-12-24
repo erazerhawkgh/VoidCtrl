@@ -1867,13 +1867,13 @@ a:focus-visible,
 .toggle[data-size="custom"],
 .color-control[data-size="custom"],
 .xy[data-size="custom"] {
-  width: min(100%, var(--custom-w, 160px));
+  width: min(var(--custom-w, 160px), calc(100vw - 48px));
   max-width: 100%;
   justify-self: start;
   align-self: start;
 }
 
-/* Custom tiles drag freely on an 8 px snap grid instead of centring in a cell. */
+/* Custom tiles drag freely on a 4 px snap grid instead of centring in a cell. */
 .pad-grid,
 .fader-grid,
 .knob-grid,
@@ -1881,23 +1881,38 @@ a:focus-visible,
 .xy-grid,
 .color-grid {
   position: relative;
+  /* Free tiles add height below the rows; do not stretch the rows to fill it. */
+  align-content: start;
 }
 
-#stage-controls [data-free="1"] {
+/* Free tiles leave the grid flow, so the other tiles fill the grid with no holes. */
+#stage-controls .pad[data-free="1"],
+#stage-controls .fader[data-free="1"],
+#stage-controls .knob[data-free="1"],
+#stage-controls .toggle[data-free="1"],
+#stage-controls .xy[data-free="1"],
+#stage-controls .color-control[data-free="1"] {
   position: absolute;
   left: var(--free-x, 0px);
   top: var(--free-y, 0px);
-  z-index: 1;
+  z-index: 2;
 }
 
-body.is-arranging #stage-controls .pad-grid,
-body.is-arranging #stage-controls .fader-grid,
-body.is-arranging #stage-controls .knob-grid,
-body.is-arranging #stage-controls .toggle-grid,
-body.is-arranging #stage-controls .xy-grid,
-body.is-arranging #stage-controls .color-grid {
-  background-image: radial-gradient(circle, color-mix(in srgb, var(--accent) 26%, transparent) 1px, transparent 1.3px);
-  background-size: 8px 8px;
+.arrange-placeholder.is-spacer {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+/* A custom tile that still covers another tile gets a red ring and a warning. */
+#stage-controls [data-overlap="1"] {
+  outline: 2px solid #ff5c5c !important;
+  outline-offset: 3px;
+}
+
+body.is-arranging #stage-controls .has-free {
+  background-image: radial-gradient(circle, color-mix(in srgb, var(--accent) 20%, transparent) 0.8px, transparent 1.1px);
+  background-size: 4px 4px;
   border-radius: 12px;
 }
 
@@ -1906,10 +1921,23 @@ body.is-arranging #stage-controls .color-grid {
   height: var(--custom-h, 120px);
   padding: 12px 14px;
   border-radius: 18px;
+  container-type: inline-size;
+}
+
+/* Custom height must win over the dense pad layout and the small/large rules. */
+.pad-grid .pad[data-size="custom"],
+.pad-grid.is-dense .pad[data-size="custom"] {
+  min-height: 0;
+  height: var(--custom-h, 120px);
+  padding: 12px 14px;
+  border-radius: 18px;
 }
 
 .pad[data-size="custom"] .pad-label {
-  font-size: clamp(15px, 1.8vw, 22px);
+  overflow: hidden;
+  font-size: clamp(11px, 10cqw, 22px);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .fader[data-size="custom"],
@@ -2311,6 +2339,20 @@ kbd {
 
 .side-actions #open-help-btn {
   grid-column: 1 / -1;
+}
+
+/* The DMX button joins the top bar. Let the bar wrap on narrow phones. */
+@media (max-width: 640px) {
+  .topbar {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  .topbar-right {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    margin-left: auto;
+  }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -4329,6 +4371,12 @@ body.is-arranging #stage-controls .is-floating {
 .arrange-placeholder.is-free {
   position: absolute;
   z-index: 0;
+}
+
+body.is-arranging #stage-controls .is-swap-target {
+  outline: 2px dashed color-mix(in srgb, var(--accent) 85%, #ffffff 15%) !important;
+  outline-offset: 3px;
+  z-index: 3;
 }
 
 .arrange-placeholder {

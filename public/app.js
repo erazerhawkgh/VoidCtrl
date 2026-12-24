@@ -100,6 +100,10 @@
   let layoutLocked = false;
   let arrangeMode = false;
   let arrangeDrag = null;
+  let lastOverlapKey = "";
+  let lastAdjustedKey = "";
+  let overlapToastTimer = 0;
+  let lastPlacementActionAt = 0;
   let longPress = null;
   let suppressClickUntil = 0;
   let lastTouched = null;
@@ -1623,6 +1627,8 @@
   function renderAll() {
     if (!state) return;
     document.body.dataset.mode = isLocal ? "host" : "remote";
+    const dmxLink = $(".dmx-link-btn");
+    if (dmxLink) dmxLink.hidden = state.features?.dmx === false;
     renderTabs();
     renderDeck();
     if (isLocal) renderSidebar();
@@ -1997,6 +2003,8 @@
 
     $("#stage-controls").innerHTML = sections.join("");
     decorateStageControls();
+    // Row heights can settle after fonts and final layout; re-check free tile positions once more.
+    scheduleRedecorate();
     renderMasterBar();
     const keyHint = $("#keyhint-pads");
     if (keyHint) keyHint.hidden = !(isLocal && !STANDALONE && counts.pads > 0);
@@ -2015,45 +2023,231 @@
     return deckId && controlId ? { deckId, controlId } : null;
   }
 
-  const FREE_STEP = 8;
+  const FREE_STEP = 4;
+  const observedHolders = new WeakSet();
+  let redecorateQueued = false;
 
   function snapFree(value) {
     return Math.round(value / FREE_STEP) * FREE_STEP;
   }
 
-  function applyFreePlacement(el, control) {
+  function scheduleRedecorate() {
+    if (redecorateQueued) return;
+    redecorateQueued = true;
+    requestAnimationFrame(() => {
+      redecorateQueued = false;
+      if (state) decorateStageControls();
+    });
+  }
+
+  function observeHolder(holder) {
+    if (!holder || observedHolders.has(holder) || typeof ResizeObserver !== "function") return;
+    observedHolders.add(holder);
+    const observer = new ResizeObserver(() => scheduleRedecorate());
+    observer.observe(holder);
+  }
+
+  function updateCustomSpan(el, control) {
     const holder = el.parentElement;
     if (!holder) return;
-    if (controlSize(control) === "custom" && Number.isFinite(Number(control.x)) && Number.isFinite(Number(control.y))) {
-      const [w] = controlCustomSize(control);
-      const maxX = Math.max(0, Math.floor((holder.clientWidth - w) / FREE_STEP) * FREE_STEP);
-      const x = clamp(snapFree(Number(control.x)), 0, maxX);
-      const y = Math.max(0, snapFree(Number(control.y)));
-      el.dataset.free = "1";
-      el.style.setProperty("--free-x", `${x}px`);
-      el.style.setProperty("--free-y", `${y}px`);
-    } else {
-      delete el.dataset.free;
-      el.style.removeProperty("--free-x");
-      el.style.removeProperty("--free-y");
+    const isFree = Boolean(
+      control && control.size === "custom" && Number.isFinite(Number(control.x)) && Number.isFinite(Number(control.y)),
+    );
+    if (el.dataset.size !== "custom" || isFree) {
+      el.style.removeProperty("grid-column");
+      return;
     }
+    const customW = parseFloat(el.style.getPropertyValue("--custom-w"));
+    const target = Number.isFinite(customW) ? customW : 160;
+    const style = getComputedStyle(holder);
+    const tmpl = style.gridTemplateColumns;
+    const tracks = tmpl && tmpl !== "none" ? tmpl.split(" ").filter(Boolean) : [];
+    const cols = tracks.length;
+    const colW = tracks.length ? parseFloat(tracks[0]) : 0;
+    const gap = parseFloat(style.columnGap) || 0;
+    if (cols <= 1 || !Number.isFinite(colW) || colW <= 0) {
+      el.style.removeProperty("grid-column");
+      return;
+    }
+    const span = clamp(Math.ceil((Math.min(target, holder.clientWidth) + gap) / (colW + gap)), 1, cols);
+    if (span > 1) el.style.gridColumn = `span ${span}`;
+    else el.style.removeProperty("grid-column");
+  }
+
+  function tileLabel(el) {
+    const ref = controlRefFromElement(el);
+    const control = ref ? state?.decks.find((d) => d.id === ref.deckId)?.controls.find((c) => c.id === ref.controlId) : null;
+    return control?.label || "A tile";
+  }
+
+  function tileLayoutBox(holder, tile) {
+    const baseLeft = holder.getBoundingClientRect().left;
+    const baseTop = holder.getBoundingClientRect().top;
+    let x = tile.offsetLeft;
+    let y = tile.offsetTop;
+    if (tile.dataset.free === "1") {
+      const fx = parseFloat(tile.style.getPropertyValue("--free-x"));
+      const fy = parseFloat(tile.style.getPropertyValue("--free-y"));
+      if (Number.isFinite(fx)) x = fx;
+      if (Number.isFinite(fy)) y = fy;
+    }
+    return {
+      left: baseLeft + x,
+      top: baseTop + y,
+      right: baseLeft + x + tile.offsetWidth,
+      bottom: baseTop + y + tile.offsetHeight,
+    };
+  }
+
+  function findTileOverlaps(holder) {
+    const tiles = Array.from(holder.children).filter(
+      (child) => !child.classList.contains("arrange-placeholder") && controlRefFromElement(child),
+    );
+    const pairs = [];
+    for (let i = 0; i < tiles.length; i++) {
+      const a = tiles[i];
+      if (a.dataset.free !== "1") continue;
+      const ra = tileLayoutBox(holder, a);
+      for (let j = 0; j < tiles.length; j++) {
+        if (i === j) continue;
+        const b = tiles[j];
+        if (b.dataset.free === "1" && j < i) continue;
+        const rb = tileLayoutBox(holder, b);
+        const ox = Math.min(ra.right, rb.right) - Math.max(ra.left, rb.left);
+        const oy = Math.min(ra.bottom, rb.bottom) - Math.max(ra.top, rb.top);
+        if (ox > 2 && oy > 2) pairs.push([a, b]);
+      }
+    }
+    return pairs;
+  }
+
+  function collectObstacleBoxes(holder, ignoreEl, placedFree = null) {
+    const baseLeft = holder.getBoundingClientRect().left;
+    const baseTop = holder.getBoundingClientRect().top;
+    const boxes = [];
+    for (const child of holder.children) {
+      if (child === ignoreEl || child.classList.contains("arrange-placeholder") || child.classList.contains("is-floating")) continue;
+      if (!controlRefFromElement(child)) continue;
+      if (child.dataset.free === "1") {
+        if (placedFree) continue;
+        const fx = parseFloat(child.style.getPropertyValue("--free-x"));
+        const fy = parseFloat(child.style.getPropertyValue("--free-y"));
+        const bx = Number.isFinite(fx) ? fx : child.offsetLeft;
+        const by = Number.isFinite(fy) ? fy : child.offsetTop;
+        boxes.push({
+          left: baseLeft + bx,
+          top: baseTop + by,
+          right: baseLeft + bx + child.offsetWidth,
+          bottom: baseTop + by + child.offsetHeight,
+        });
+      } else {
+        boxes.push({
+          left: baseLeft + child.offsetLeft,
+          top: baseTop + child.offsetTop,
+          right: baseLeft + child.offsetLeft + child.offsetWidth,
+          bottom: baseTop + child.offsetTop + child.offsetHeight,
+        });
+      }
+    }
+    if (placedFree) for (const box of placedFree) boxes.push(box);
+    return boxes;
+  }
+
+  /*
+   * Find the nearest snap slot near the wanted position that does not cover
+   * another tile. Tiles never land on top of each other.
+   */
+  function resolveClearPosition(holder, ignoreEl, width, height, desiredX, desiredY, placedFree = null) {
+    const baseLeft = holder.getBoundingClientRect().left;
+    const baseTop = holder.getBoundingClientRect().top;
+    const maxX = Math.max(0, Math.floor((holder.clientWidth - width) / FREE_STEP) * FREE_STEP);
+    const x0 = clamp(snapFree(desiredX), 0, maxX);
+    const y0 = Math.max(0, snapFree(desiredY));
+    const obstacles = collectObstacleBoxes(holder, ignoreEl, placedFree).map((o) => ({
+      left: o.left - baseLeft,
+      top: o.top - baseTop,
+      right: o.right - baseLeft,
+      bottom: o.bottom - baseTop,
+    }));
+    const fits = (cx, cy) => {
+      for (const o of obstacles) {
+        if (cx < o.right - 1 && cx + width > o.left + 1 && cy < o.bottom - 1 && cy + height > o.top + 1) return false;
+      }
+      return true;
+    };
+    if (fits(x0, y0)) return { x: x0, y: y0, adjusted: false, failed: false };
+    for (let cy = y0; cy <= 4000; cy += FREE_STEP) {
+      const candidates = [x0];
+      for (const o of obstacles) {
+        if (!(cy < o.bottom - 1 && cy + height > o.top + 1)) continue;
+        const leftX = Math.floor((o.left + 1 - width) / FREE_STEP) * FREE_STEP;
+        const rightX = Math.ceil((o.right - 1) / FREE_STEP) * FREE_STEP;
+        if (leftX >= 0 && leftX <= maxX) candidates.push(leftX);
+        if (rightX >= 0 && rightX <= maxX) candidates.push(rightX);
+      }
+      candidates.sort((a, b) => Math.abs(a - x0) - Math.abs(b - x0));
+      for (const cx of candidates) {
+        if (fits(cx, cy)) return { x: cx, y: cy, adjusted: true, failed: false };
+      }
+    }
+    return { x: x0, y: y0, adjusted: false, failed: true };
+  }
+
+  function applyFreePlacement(el, control, placedFree = null) {
+    const holder = el.parentElement;
+    if (!holder) return null;
+    if (controlSize(control) === "custom" && Number.isFinite(Number(control.x)) && Number.isFinite(Number(control.y))) {
+      const [w, h] = controlCustomSize(control);
+      const width = Math.min(w, holder.clientWidth || w);
+      const height = h;
+      const res = resolveClearPosition(holder, el, width, height, Number(control.x), Number(control.y), placedFree);
+      el.dataset.free = "1";
+      el.style.setProperty("--free-x", `${res.x}px`);
+      el.style.setProperty("--free-y", `${res.y}px`);
+      if (res.adjusted) el.dataset.adjusted = "1";
+      else delete el.dataset.adjusted;
+      if (placedFree) {
+        const baseLeft = holder.getBoundingClientRect().left;
+        const baseTop = holder.getBoundingClientRect().top;
+        placedFree.push({
+          left: baseLeft + res.x,
+          top: baseTop + res.y,
+          right: baseLeft + res.x + width,
+          bottom: baseTop + res.y + height,
+        });
+      }
+      return res.adjusted ? { adjusted: true, label: control.label || "A tile" } : null;
+    }
+    delete el.dataset.free;
+    delete el.dataset.adjusted;
+    el.style.removeProperty("--free-x");
+    el.style.removeProperty("--free-y");
+    return null;
   }
 
   function refreshGroupFreeHeight(holder) {
     if (!holder) return;
     let bottom = 0;
+    let hasFree = false;
     for (const child of holder.children) {
-      if (child.dataset?.free !== "1") continue;
-      const top = parseFloat(child.style.getPropertyValue("--free-y")) || 0;
-      bottom = Math.max(bottom, top + child.offsetHeight);
+      if (child.classList.contains("arrange-placeholder") || child.classList.contains("is-floating")) continue;
+      if (child.dataset?.free === "1") {
+        hasFree = true;
+        const top = parseFloat(child.style.getPropertyValue("--free-y")) || 0;
+        bottom = Math.max(bottom, top + child.offsetHeight);
+      } else {
+        bottom = Math.max(bottom, child.offsetTop + child.offsetHeight);
+      }
     }
-    if (bottom > 0) holder.style.minHeight = `${bottom + 16}px`;
+    if (hasFree) holder.style.minHeight = `${bottom + 16}px`;
     else holder.style.removeProperty("min-height");
+    holder.classList.toggle("has-free", hasFree);
   }
 
   function decorateStageControls() {
     const selector =
       "#stage-controls .pad, #stage-controls .fader, #stage-controls .knob, #stage-controls .xy, #stage-controls .toggle, #stage-controls .color-control";
+    const entries = [];
     const holders = new Set();
     for (const el of $$(selector)) {
       if (!$("[data-resize-handle]", el)) {
@@ -2065,11 +2259,50 @@
       const ref = controlRefFromElement(el);
       const control = ref ? state?.decks.find((d) => d.id === ref.deckId)?.controls.find((c) => c.id === ref.controlId) : null;
       if (control && el.parentElement) {
-        applyFreePlacement(el, control);
+        updateCustomSpan(el, control);
+        entries.push({ el, control, holder: el.parentElement });
         holders.add(el.parentElement);
       }
     }
+    for (const holder of holders) observeHolder(holder);
+    const placed = new Map();
+    for (const holder of holders) placed.set(holder, []);
+    const adjustedLabels = [];
+    for (const { el, control, holder } of entries) {
+      const result = applyFreePlacement(el, control, placed.get(holder));
+      if (result?.adjusted) adjustedLabels.push(result.label);
+    }
     for (const holder of holders) refreshGroupFreeHeight(holder);
+    for (const el of $$("#stage-controls [data-overlap='1']")) delete el.dataset.overlap;
+    const clashes = [];
+    for (const holder of holders) {
+      for (const [a, b] of findTileOverlaps(holder)) {
+        a.dataset.overlap = "1";
+        b.dataset.overlap = "1";
+        clashes.push([tileLabel(a), tileLabel(b)]);
+      }
+    }
+    const key = clashes
+      .map((pair) => pair.join("|"))
+      .sort()
+      .join(";");
+    lastOverlapKey = key;
+    clearTimeout(overlapToastTimer);
+    /* Layout can settle one frame later. Warn only if the overlap is still there. */
+    if (key && isLocal && state) {
+      const [a, b] = clashes[0];
+      overlapToastTimer = window.setTimeout(() => {
+        if (!document.querySelector("#stage-controls [data-overlap='1']")) return;
+        toast(`"${a}" overlaps "${b}". Move it or right-click it and choose Reset position.`, "error", "overlap-warning", 4200);
+      }, 220);
+    }
+    const adjustKey = adjustedLabels.slice().sort().join("|");
+    if (adjustKey !== lastAdjustedKey) {
+      lastAdjustedKey = adjustKey;
+      if (adjustKey && isLocal && state && arrangeMode && performance.now() - lastPlacementActionAt < 2500) {
+        toast(`"${adjustedLabels[0]}" moved to a clear spot so it does not cover another tile.`, "info", "overlap-move", 3600);
+      }
+    }
   }
 
   function renderStageTools() {
@@ -2934,10 +3167,6 @@
   }
 
   function handleStagePointerMove(event) {
-    if (arrangeDrag) {
-      updateArrangeDrag(event);
-      return;
-    }
     handleFaderPointerMove(event);
     handleXYPointerMove(event);
   }
@@ -4796,6 +5025,7 @@
         <label><span>H</span><input type="number" data-custom-field="height" min="40" max="600" step="2" value="${customH}" aria-label="Custom height in pixels"></label>
         <button type="button" class="size-chip context-menu-apply" data-menu-action="apply-custom-size">Apply</button>
       </div>
+      ${control.size === "custom" && (control.x !== undefined || control.y !== undefined) ? '<button type="button" class="context-menu-item" role="menuitem" data-menu-action="reset-position">Reset position</button>' : ""}
       ${colourRow}
       <div class="context-menu-sep"></div>
       <button type="button" class="context-menu-item is-danger" role="menuitem" data-menu-action="delete-control"${canDelete ? "" : ' disabled title="A layout needs at least one control."'}>Delete</button>`;
@@ -4943,6 +5173,43 @@
         ? `Size set to custom ${control.width} × ${control.height}.`
         : `Size set to ${SIZE_LABELS[size].toLowerCase()}.`;
     await commitDecks(decks, { successMessage: message });
+  }
+
+  async function resetControlPositionQuick(deckId, controlId) {
+    if (!state || !isLocal) return;
+    const decks = structuredClone(state.decks);
+    const deck = decks.find((item) => item.id === deckId);
+    const control = deck?.controls.find((item) => item.id === controlId);
+    if (!control || (control.x === undefined && control.y === undefined)) return;
+    delete control.x;
+    delete control.y;
+    await commitDecks(decks, { successMessage: `"${control.label}" moved back into the grid.` });
+  }
+
+  async function swapControlQuick(drag, target) {
+    if (!state || !isLocal) return;
+    const decks = structuredClone(state.decks);
+    const deck = decks.find((item) => item.id === drag.ref.deckId);
+    const original = deck?.controls.find((item) => item.id === drag.ref.controlId);
+    const other = deck?.controls.find((item) => item.id === target.ref.controlId);
+    if (!deck || !original || !other) return;
+    if (target.free) {
+      if (controlSize(other) !== "custom" || controlSize(original) !== "custom") return;
+      const otherX = Number(other.x) || 0;
+      const otherY = Number(other.y) || 0;
+      original.x = clamp(snapFree(otherX), 0, 4000);
+      original.y = clamp(snapFree(otherY), 0, 4000);
+      other.x = clamp(snapFree(drag.originX), 0, 4000);
+      other.y = clamp(snapFree(drag.originY), 0, 4000);
+    } else {
+      const iA = deck.controls.indexOf(original);
+      const iB = deck.controls.indexOf(other);
+      deck.controls[iA] = other;
+      deck.controls[iB] = original;
+      delete original.x;
+      delete original.y;
+    }
+    await commitDecks(decks, { successMessage: `"${original.label}" and "${other.label}" swapped places.` });
   }
 
   async function setControlPositionQuick(deckId, controlId, x, y) {
@@ -5160,6 +5427,8 @@
   }
 
   const ARRANGE_TILE_SELECTOR = ".pad, .fader, .knob, .xy, .toggle, .color-control";
+  const SORT_OVERLAP_RATIO = 0.3;
+  const ARRANGE_START_DISTANCE = 6;
 
   function startMoveDrag(drag) {
     const el = drag.el;
@@ -5172,6 +5441,7 @@
     drag.free = el.dataset.size === "custom" || el.dataset.free === "1";
     drag.w = rect.width;
     drag.h = rect.height;
+    drag.raf = 0;
     const placeholder = document.createElement("div");
     placeholder.className = "arrange-placeholder";
     placeholder.setAttribute("aria-hidden", "true");
@@ -5184,10 +5454,25 @@
       const maxX = Math.max(0, Math.floor((holderRect.width - rect.width) / FREE_STEP) * FREE_STEP);
       drag.freeX = clamp(snapFree(rect.left - holderRect.left), 0, maxX);
       drag.freeY = Math.max(0, snapFree(rect.top - holderRect.top));
+      drag.originX = drag.freeX;
+      drag.originY = drag.freeY;
+      drag.swapTarget = null;
       placeholder.classList.add("is-free");
       placeholder.style.left = `${drag.freeX}px`;
       placeholder.style.top = `${drag.freeY}px`;
       holder.appendChild(placeholder);
+      holder.classList.add("has-free");
+      // A custom tile that still lives in the grid keeps its cell while dragged.
+      if (el.dataset.free !== "1") {
+        const spacer = document.createElement("div");
+        spacer.className = "arrange-placeholder is-spacer";
+        spacer.setAttribute("aria-hidden", "true");
+        spacer.style.width = `${rect.width}px`;
+        spacer.style.height = `${rect.height}px`;
+        if (el.style.gridColumn) spacer.style.gridColumn = el.style.gridColumn;
+        holder.insertBefore(spacer, el.nextSibling);
+        drag.spacer = spacer;
+      }
     } else {
       holder.insertBefore(placeholder, el.nextSibling);
     }
@@ -5202,7 +5487,8 @@
     el.style.zIndex = "80";
     el.style.pointerEvents = "none";
     el.style.transition = "none";
-    el.style.transform = "scale(1.03) rotate(0.6deg)";
+    el.style.willChange = "transform";
+    el.style.transform = "translate3d(0px, 0px, 0) scale(1.03) rotate(0.4deg)";
     el.style.boxShadow =
       "0 30px 54px -18px rgba(0, 0, 0, 0.85), 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent)";
     el.style.opacity = "0.97";
@@ -5236,21 +5522,64 @@
     }
   }
 
-  function updateMoveFloat(drag, event) {
-    drag.el.style.left = `${event.clientX - drag.grabX}px`;
-    drag.el.style.top = `${event.clientY - drag.grabY}px`;
-    const edge = 76;
-    if (event.clientY > window.innerHeight - edge) window.scrollBy(0, 16);
-    else if (event.clientY < edge) window.scrollBy(0, -16);
+  function moveFloatingTile(drag) {
+    const dx = drag.pointerX - drag.startX;
+    const dy = drag.pointerY - drag.startY;
+    drag.el.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(1.03) rotate(0.4deg)`;
+  }
+
+  function clearSwapHint(drag) {
+    if (drag.swapTarget?.el) drag.swapTarget.el.classList.remove("is-swap-target");
+    drag.swapTarget = null;
+    if (drag.placeholder) drag.placeholder.style.opacity = "";
+  }
+
+  /* A custom tile dropped on another tile swaps places with it. */
+  function findSwapTarget(drag, holder, left, top) {
+    const hr = holder.getBoundingClientRect();
+    const box = { left: left - hr.left, top: top - hr.top, right: left - hr.left + drag.w, bottom: top - hr.top + drag.h };
+    const area = drag.w * drag.h;
+    let best = null;
+    for (const child of holder.children) {
+      if (child === drag.el || child === drag.placeholder || child === drag.spacer) continue;
+      if (child.classList.contains("arrange-placeholder") || child.classList.contains("is-floating")) continue;
+      const ref = controlRefFromElement(child);
+      if (!ref) continue;
+      const b = tileLayoutBox(holder, child);
+      const tl = b.left - hr.left;
+      const tt = b.top - hr.top;
+      const ox = Math.min(box.right, tl + child.offsetWidth) - Math.max(box.left, tl);
+      const oy = Math.min(box.bottom, tt + child.offsetHeight) - Math.max(box.top, tt);
+      if (ox <= 0 || oy <= 0) continue;
+      const ratio = (ox * oy) / Math.min(area, child.offsetWidth * child.offsetHeight);
+      if (ratio < SORT_OVERLAP_RATIO) continue;
+      if (!best || ratio > best.ratio) best = { el: child, ref, free: child.dataset.free === "1", ratio };
+    }
+    return best;
+  }
+
+  function updateMoveFloat(drag) {
     const holder = drag.placeholder?.parentElement;
     if (!holder) return;
+    const left = drag.pointerX - drag.grabX;
+    const top = drag.pointerY - drag.grabY;
     if (drag.free) {
       const holderRect = holder.getBoundingClientRect();
-      const left = event.clientX - drag.grabX;
-      const top = event.clientY - drag.grabY;
-      const maxX = Math.max(0, Math.floor((holderRect.width - drag.w) / FREE_STEP) * FREE_STEP);
-      drag.freeX = clamp(snapFree(left - holderRect.left), 0, maxX);
-      drag.freeY = Math.max(0, snapFree(top - holderRect.top));
+      const target = findSwapTarget(drag, holder, left, top);
+      if (target?.el !== drag.swapTarget?.el) {
+        if (drag.swapTarget?.el) drag.swapTarget.el.classList.remove("is-swap-target");
+        drag.swapTarget = target;
+        if (target) target.el.classList.add("is-swap-target");
+      }
+      drag.placeholder.style.opacity = target ? "0" : "";
+      if (target) {
+        const base = parseFloat(drag.holderBaseMin) || 0;
+        holder.style.minHeight = `${Math.max(base, drag.originY + drag.h + 16)}px`;
+        return;
+      }
+      const res = resolveClearPosition(holder, drag.el, drag.w, drag.h, left - holderRect.left, top - holderRect.top, null);
+      drag.freeX = res.x;
+      drag.freeY = res.y;
       drag.placeholder.style.left = `${drag.freeX}px`;
       drag.placeholder.style.top = `${drag.freeY}px`;
       const need = drag.freeY + drag.h + 16;
@@ -5258,48 +5587,74 @@
       holder.style.minHeight = `${Math.max(base, need)}px`;
       return;
     }
-    const under = document.elementFromPoint(event.clientX, event.clientY);
-    const tiles = Array.from(holder.children).filter((child) => child !== drag.el && child !== drag.placeholder);
+    /*
+     * Flow sorting. A tile changes places only when the dragged tile covers at
+     * least 30% of a target tile. Positions come from offset* so running
+     * reflow animations cannot feed back into the decision.
+     */
+    const holderRect = holder.getBoundingClientRect();
+    const tiles = Array.from(holder.children).filter(
+      (child) => child !== drag.el && child !== drag.placeholder && child.dataset?.free !== "1",
+    );
     if (tiles.length === 0) return;
-    let over = under?.closest(ARRANGE_TILE_SELECTOR);
-    if (!over || over === drag.el || over.parentElement !== holder) {
-      const bounds = holder.getBoundingClientRect();
-      const margin = 28;
-      if (
-        event.clientX < bounds.left - margin ||
-        event.clientX > bounds.right + margin ||
-        event.clientY < bounds.top - margin ||
-        event.clientY > bounds.bottom + margin
-      ) {
-        return;
+    const dragged = { left, top, right: left + drag.w, bottom: top + drag.h };
+    const dragCx = left + drag.w / 2;
+    const dragCy = top + drag.h / 2;
+    let target = null;
+    let targetOverlap = 0;
+    let targetBox = null;
+    for (const tile of tiles) {
+      const tw = tile.offsetWidth;
+      const th = tile.offsetHeight;
+      if (tw <= 0 || th <= 0) continue;
+      const tl = holderRect.left + tile.offsetLeft;
+      const tt = holderRect.top + tile.offsetTop;
+      const ix = Math.min(dragged.right, tl + tw) - Math.max(dragged.left, tl);
+      const iy = Math.min(dragged.bottom, tt + th) - Math.max(dragged.top, tt);
+      if (ix <= 0 || iy <= 0) continue;
+      const overlap = ix * iy;
+      if (overlap / (tw * th) < SORT_OVERLAP_RATIO) continue;
+      if (overlap > targetOverlap) {
+        targetOverlap = overlap;
+        target = tile;
+        targetBox = { left: tl, top: tt, width: tw, height: th };
       }
-      let best = null;
-      let bestDist = Infinity;
-      for (const tile of tiles) {
-        const r = tile.getBoundingClientRect();
-        const dist = Math.hypot(event.clientX - (r.left + r.width / 2), event.clientY - (r.top + r.height / 2));
-        if (dist < bestDist) {
-          bestDist = dist;
-          best = tile;
-        }
-      }
-      over = best;
     }
-    if (!over || over.parentElement !== holder) return;
-    const rect = over.getBoundingClientRect();
-    const horizontal = rect.width >= rect.height;
-    const after = horizontal
-      ? event.clientX > rect.left + rect.width / 2
-      : event.clientY > rect.top + rect.height / 2;
-    const index = tiles.indexOf(over);
-    const desired = after ? index + 1 : index;
-    const sequence = Array.from(holder.children).filter((child) => child !== drag.el);
-    if (sequence.indexOf(drag.placeholder) === desired) return;
-    const beforeNode = after ? tiles[index + 1] || null : over;
+    if (!target || !targetBox) return;
+    const cx = targetBox.left + targetBox.width / 2;
+    const cy = targetBox.top + targetBox.height / 2;
+    const horizontal = Math.abs(dragCx - cx) >= Math.abs(dragCy - cy);
+    const after = horizontal ? dragCx > cx : dragCy > cy;
+    const others = Array.from(holder.children).filter((child) => child !== drag.el && child !== drag.placeholder);
+    const targetIndex = others.indexOf(target);
+    const desired = after ? targetIndex + 1 : targetIndex;
+    const current = Array.from(holder.children).filter((child) => child !== drag.el);
+    if (current.indexOf(drag.placeholder) === desired) return;
+    const refNode = after ? others[targetIndex + 1] || null : target;
     animateReflow(holder, drag.el, () => {
-      if (beforeNode && beforeNode.parentElement === holder) holder.insertBefore(drag.placeholder, beforeNode);
+      if (refNode && refNode.parentElement === holder) holder.insertBefore(drag.placeholder, refNode);
       else holder.appendChild(drag.placeholder);
     });
+  }
+
+  function applyArrangeFrame(drag) {
+    moveFloatingTile(drag);
+    const edge = 72;
+    let scrolled = false;
+    if (drag.pointerY > window.innerHeight - edge) {
+      window.scrollBy(0, 14);
+      scrolled = true;
+    } else if (drag.pointerY < edge) {
+      window.scrollBy(0, -14);
+      scrolled = true;
+    }
+    updateMoveFloat(drag);
+    if (scrolled && arrangeDrag === drag) {
+      drag.raf = requestAnimationFrame(() => {
+        drag.raf = 0;
+        if (arrangeDrag === drag) applyArrangeFrame(drag);
+      });
+    }
   }
 
   function beginArrangePointer(event, el) {
@@ -5336,11 +5691,14 @@
         ref,
         startX: event.clientX,
         startY: event.clientY,
+        pointerX: event.clientX,
+        pointerY: event.clientY,
         moved: false,
         placeholder: null,
         prevStyle: null,
         grabX: 0,
         grabY: 0,
+        raf: 0,
       };
     }
     return true;
@@ -5365,13 +5723,20 @@
       drag.el.dataset.size = "custom";
       return;
     }
+    drag.pointerX = event.clientX;
+    drag.pointerY = event.clientY;
     if (!drag.moved) {
-      if (Math.hypot(dx, dy) < 8) return;
+      if (Math.hypot(dx, dy) < ARRANGE_START_DISTANCE) return;
       drag.moved = true;
       startMoveDrag(drag);
     }
     event.preventDefault();
-    updateMoveFloat(drag, event);
+    if (!drag.raf) {
+      drag.raf = requestAnimationFrame(() => {
+        drag.raf = 0;
+        if (arrangeDrag === drag) applyArrangeFrame(drag);
+      });
+    }
   }
 
   function endArrangeDrag(event) {
@@ -5379,64 +5744,86 @@
     if (event && event.pointerId !== undefined && event.pointerId !== arrangeDrag.pointerId) return;
     const drag = arrangeDrag;
     arrangeDrag = null;
+    if (drag.raf) cancelAnimationFrame(drag.raf);
+    drag.raf = 0;
+    const el = drag.el;
     try {
-      drag.el.releasePointerCapture(drag.pointerId);
+      el.releasePointerCapture(drag.pointerId);
     } catch {
       // Ignore release errors.
     }
-    drag.el.classList.remove("is-moving", "is-resizing", "is-floating");
-    let droppedInside = true;
-    if (drag.mode === "move" && drag.placeholder) {
-      if (drag.prevStyle === null) drag.el.removeAttribute("style");
-      else drag.el.setAttribute("style", drag.prevStyle);
-      const holder = drag.placeholder.parentElement;
-      if (holder && event) {
-        const bounds = holder.getBoundingClientRect();
-        const margin = 36;
-        droppedInside =
-          event.clientX >= bounds.left - margin &&
-          event.clientX <= bounds.right + margin &&
-          event.clientY >= bounds.top - margin &&
-          event.clientY <= bounds.bottom + margin;
-      }
-      if (drag.free) {
-        const freeHolder = holder;
-        drag.placeholder.remove();
-        drag.placeholder = null;
-        if (freeHolder) {
-          if (drag.holderBaseMin) freeHolder.style.minHeight = drag.holderBaseMin;
-          else freeHolder.style.removeProperty("min-height");
-          refreshGroupFreeHeight(freeHolder);
-        }
-      } else {
-        if (holder) holder.insertBefore(drag.el, drag.placeholder);
-        drag.placeholder.remove();
-        drag.placeholder = null;
-      }
-    }
-    if (!drag.moved) return;
     if (drag.mode === "resize") {
-      const holder = drag.el.parentElement;
-      let pos = {};
-      if (holder) {
+      el.classList.remove("is-resizing");
+      if (!drag.moved) return;
+      const holder = el.parentElement;
+      const original = state?.decks
+        .find((item) => item.id === drag.ref.deckId)
+        ?.controls.find((item) => item.id === drag.ref.controlId);
+      const wasFree = Boolean(
+        original && original.size === "custom" && Number.isFinite(Number(original.x)) && Number.isFinite(Number(original.y)),
+      );
+      const custom = { width: drag.width, height: drag.height };
+      if (wasFree && holder) {
         const hr = holder.getBoundingClientRect();
-        const er = drag.el.getBoundingClientRect();
+        const er = el.getBoundingClientRect();
         const maxX = Math.max(0, Math.floor((hr.width - er.width) / FREE_STEP) * FREE_STEP);
-        pos = { x: clamp(snapFree(er.left - hr.left), 0, maxX), y: Math.max(0, snapFree(er.top - hr.top)) };
+        custom.x = clamp(snapFree(er.left - hr.left), 0, maxX);
+        custom.y = Math.max(0, snapFree(er.top - hr.top));
       }
-      void setControlSizeQuick(drag.ref.deckId, drag.ref.controlId, "custom", {
-        width: drag.width,
-        height: drag.height,
-        ...pos,
-      });
+      lastPlacementActionAt = performance.now();
+      void setControlSizeQuick(drag.ref.deckId, drag.ref.controlId, "custom", custom);
       return;
     }
+    const swapTarget = drag.swapTarget;
+    clearSwapHint(drag);
+    el.classList.remove("is-moving", "is-floating");
+    if (!drag.moved || !drag.placeholder) return;
+    if (drag.prevStyle === null) el.removeAttribute("style");
+    else el.setAttribute("style", drag.prevStyle);
+    const placeholder = drag.placeholder;
+    drag.placeholder = null;
+    const holder = placeholder.parentElement;
+    let droppedInside = true;
+    if (holder && event && Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
+      const bounds = holder.getBoundingClientRect();
+      const margin = 28;
+      droppedInside =
+        event.clientX >= bounds.left - margin &&
+        event.clientX <= bounds.right + margin &&
+        event.clientY >= bounds.top - margin &&
+        event.clientY <= bounds.bottom + margin;
+    }
     if (drag.free) {
-      if (!droppedInside) return;
+      placeholder.remove();
+      if (drag.spacer) {
+        drag.spacer.remove();
+        drag.spacer = null;
+      }
+      if (holder) {
+        if (drag.holderBaseMin) holder.style.minHeight = drag.holderBaseMin;
+        else holder.style.removeProperty("min-height");
+        refreshGroupFreeHeight(holder);
+      }
+      if (!droppedInside) {
+        if (holder) refreshGroupFreeHeight(holder);
+        return;
+      }
+      if (swapTarget) {
+        lastPlacementActionAt = performance.now();
+        void swapControlQuick(drag, swapTarget);
+        return;
+      }
+      lastPlacementActionAt = performance.now();
       void setControlPositionQuick(drag.ref.deckId, drag.ref.controlId, drag.freeX, drag.freeY);
       return;
     }
-    const group = drag.el.parentElement;
+    if (holder) holder.insertBefore(el, placeholder);
+    placeholder.remove();
+    if (!droppedInside) {
+      if (state) renderDeck();
+      return;
+    }
+    const group = el.parentElement;
     if (!group || !state) return;
     const deck = state.decks.find((item) => item.id === drag.ref.deckId);
     const original = deck?.controls.find((item) => item.id === drag.ref.controlId);
@@ -5445,15 +5832,19 @@
       .map((child) => controlRefFromElement(child)?.controlId)
       .filter(Boolean);
     if (ids.length === 0) return;
+    const type = original.type;
+    const currentIds = deck.controls.filter((item) => item.type === type).map((item) => item.id);
+    const sameOrder = ids.length === currentIds.length && ids.every((id, index) => id === currentIds[index]);
+    if (sameOrder) return;
     const decks = structuredClone(state.decks);
     const targetDeck = decks.find((item) => item.id === drag.ref.deckId);
     if (!targetDeck) return;
-    const type = original.type;
     const byId = new Map(targetDeck.controls.map((item) => [item.id, item]));
     const ordered = ids.map((id) => byId.get(id)).filter((item) => item && item.type === type);
     if (ordered.length !== ids.length) return;
     const queue = [...ordered];
     targetDeck.controls = targetDeck.controls.map((item) => (item.type === type ? queue.shift() : item));
+    lastPlacementActionAt = performance.now();
     void commitDecks(decks, { successMessage: "Layout order saved." });
   }
 
@@ -5641,6 +6032,11 @@
       void setControlSizeQuick(target.deckId, target.controlId, "custom", { width, height });
       return;
     }
+    if (action === "reset-position") {
+      closeContextMenu();
+      void resetControlPositionQuick(target.deckId, target.controlId);
+      return;
+    }
     if (action === "reset-colour") {
       closeContextMenu();
       void setControlAccentQuick(target.deckId, target.controlId, null);
@@ -5809,11 +6205,21 @@
     stageControls.addEventListener("pointerdown", handleStagePointerDown);
     stageControls.addEventListener("pointermove", handleStagePointerMove);
     stageControls.addEventListener("keydown", handleFaderKeyDown);
+    window.addEventListener("pointermove", (event) => {
+      if (arrangeDrag) updateArrangeDrag(event);
+    });
     window.addEventListener("pointerup", endStageDrags);
     window.addEventListener("pointercancel", endStageDrags);
+    window.addEventListener("lostpointercapture", (event) => {
+      if (arrangeDrag && event.target === arrangeDrag.el) endArrangeDrag(event);
+    });
     window.addEventListener("blur", () => {
+      if (arrangeDrag) endArrangeDrag();
       if (draggingFader) endFaderDrag();
       if (draggingXY) endXYDrag();
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden && arrangeDrag) endArrangeDrag();
     });
 
     const colorDialog = $("#color-dialog");
@@ -6013,6 +6419,19 @@
     });
     window.addEventListener("blur", closeContextMenu);
     window.addEventListener("resize", closeContextMenu);
+    window.addEventListener("resize", () => {
+      if (state) decorateStageControls();
+    });
+    if (document.fonts?.ready) {
+      document.fonts.ready.then(() => {
+        if (state) decorateStageControls();
+      });
+    }
+    if (document.fonts?.addEventListener) {
+      document.fonts.addEventListener("loadingdone", () => {
+        if (state) decorateStageControls();
+      });
+    }
     window.addEventListener("scroll", closeContextMenu, true);
     window.addEventListener("keydown", (event) => {
       if (event.key === "Escape") closeContextMenu();

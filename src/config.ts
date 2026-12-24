@@ -68,9 +68,9 @@ export interface Control {
   width?: number;
   /** Custom tile height in pixels, used when size is "custom". */
   height?: number;
-  /** Free position X in pixels from the group start, snapped to the 8 px grid. Used when size is "custom". */
+  /** Free position X in pixels from the group start, snapped to the 4 px grid. Used when size is "custom". */
   x?: number;
-  /** Free position Y in pixels from the group top, snapped to the 8 px grid. Used when size is "custom". */
+  /** Free position Y in pixels from the group top, snapped to the 4 px grid. Used when size is "custom". */
   y?: number;
   /** Custom accent colour as #rrggbb. The default colour comes from the control type. */
   accent?: string;

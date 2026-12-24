@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#040506" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="description" content="VoidCTRL DMX — a tempo-driven, procedural Art-Net lighting engine." />
+    <title>VoidCTRL DMX — Procedural lighting</title>
+    <link rel="icon" href="/icons/voidctrl.ico" type="image/x-icon" />
+    <link rel="preload" href="/fonts/space-grotesk-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="/dmx.css" />
+  </head>
+  <body>
+    <div id="dmx-boot" class="dmx-boot" aria-live="polite">
+      <img src="/icons/voidctrl-logo.webp" alt="" />
+      <p>Starting VoidCtrl DMX…</p>
+    </div>
+
+    <section id="dmx-gate" class="dmx-gate" hidden>
+      <div class="dmx-gate-card">
+        <img src="/icons/voidctrl-logo.webp" alt="VoidCTRL" />
+        <p class="eyebrow">Remote device</p>
+        <h1>Pair this device</h1>
+        <p class="gate-copy">Open VoidCtrl on the desktop, then type the pairing code from the phone remote card.</p>
+        <form id="dmx-gate-form" novalidate>
+          <label class="field-label" for="dmx-gate-code">Pairing code</label>
+          <input id="dmx-gate-code" class="text-input mono" type="text" autocomplete="off" spellcheck="false" maxlength="12" placeholder="ABCD-EFGH" />
+          <p id="dmx-gate-error" class="form-error" role="alert" hidden></p>
+          <button type="submit" class="btn btn-primary btn-wide">Pair and connect</button>
+        </form>
+      </div>
+    </section>
+
+    <div id="dmx-app" class="dmx-app" hidden>
+      <header class="topbar">
+        <div class="brand">
+          <img class="brand-img" src="/icons/voidctrl-logo.webp" alt="" />
+          <div class="brand-copy">
+            <div class="brand-line">
+              <span class="brand-name">VOIDCTRL</span>
+              <span class="dmx-chip">DMX</span>
+            </div>
+            <span class="brand-sub">Tempo-driven · Procedural · Non-destructive</span>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <a class="btn btn-small btn-ghost" href="/">MIDI controller</a>
+          <div id="artnet-pill" class="pill" data-state="idle" role="status" aria-live="polite">
+            <span class="pill-dot" aria-hidden="true"></span>
+            <span id="artnet-label">Art-Net off</span>
+          </div>
+        </div>
+      </header>
+
+      <main class="dmx-layout">
+        <section class="hero card" aria-label="Master clock and live overrides">
+          <div class="hero-clock">
+            <div class="hero-label-row">
+              <p class="eyebrow">Master clock</p>
+              <span id="clock-state" class="soft-badge">Internal · running</span>
+            </div>
+            <div class="bpm-row">
+              <button type="button" class="step-btn" data-action="bpm-step" data-delta="-1" aria-label="Decrease BPM">−</button>
+              <div class="bpm-readout">
+                <input id="bpm-input" class="bpm-input mono" type="number" inputmode="decimal" min="30" max="300" step="0.1" aria-label="BPM" />
+                <span>BPM</span>
+              </div>
+              <button type="button" class="step-btn" data-action="bpm-step" data-delta="1" aria-label="Increase BPM">+</button>
+            </div>
+            <div class="beat-row">
+              <div id="beat-dots" class="beat-dots" aria-hidden="true"></div>
+              <div id="bar-readout" class="mono bar-readout">Bar 1 · Beat 1</div>
+            </div>
+            <div class="clock-buttons">
+              <button type="button" id="clock-toggle" class="btn btn-small">Pause</button>
+              <button type="button" class="btn btn-small btn-primary tap-btn" data-action="tap" title="Tap four times on the beat. Shortcut: Space">Tap tempo</button>
+              <button type="button" class="btn btn-small" data-action="resync" title="Move beat 1 to now">Resync to beat 1</button>
+            </div>
+          </div>
+
+          <div class="hero-cycle">
+            <div class="hero-label-row">
+              <p class="eyebrow">Cycle reference</p>
+              <span class="soft-badge">Readout</span>
+            </div>
+            <div class="cycle-row">
+              <select id="cycle-select" class="select-input" aria-label="Reference cycle length">
+                <option value="0.25">¼ beat</option>
+                <option value="0.5">½ beat</option>
+                <option value="1" selected>1 beat</option>
+                <option value="2">2 beats</option>
+                <option value="4">4 beats</option>
+                <option value="8">8 beats</option>
+                <option value="16">16 beats</option>
+              </select>
+              <div class="cycle-ms mono"><span id="cycle-ms">405.4</span><small>ms</small></div>
+            </div>
+            <p id="beat-ms" class="hint">1 beat = 405.4 ms at 148 BPM.</p>
+            <p class="hint">Each layer sets its own cycle in beats. This readout is a quick tempo calculator.</p>
+          </div>
+
+          <div class="hero-overrides">
+            <div class="hero-label-row">
+              <p class="eyebrow">Live overrides</p>
+              <span id="override-state" class="soft-badge">Clear</span>
+            </div>
+            <label class="master-ctl" for="master-slider">
+              <span class="master-head"><span>Master intensity</span><output id="master-out" class="mono">100%</output></span>
+              <input id="master-slider" type="range" min="0" max="100" step="1" value="100" />
+            </label>
+            <div class="override-buttons">
+              <button type="button" id="blackout-btn" class="btn btn-small override-btn blackout-btn" data-action="blackout-toggle" aria-pressed="false" title="Kill all output. Shortcut: B">Blackout</button>
+              <button type="button" id="flash-btn" class="btn btn-small override-btn flash-btn" aria-pressed="false" title="Hold for full white. Shortcut: hold F">Flash <small>hold</small></button>
+              <button type="button" id="freeze-btn" class="btn btn-small override-btn" data-action="freeze-toggle" aria-pressed="false" title="Hold the current frame and clock. Shortcut: P">Freeze</button>
+            </div>
+          </div>
+        </section>
+
+        <div class="dmx-grid">
+          <aside class="col-left">
+            <section class="card scene-card">
+              <div class="card-head">
+                <div>
+                  <p class="eyebrow">Non-destructive presets</p>
+                  <h2>Scenes</h2>
+                </div>
+                <span id="scene-count" class="soft-badge">0 / 24</span>
+              </div>
+              <p class="hint scene-hint">A scene captures the layer settings of every group. Trigger it now, or queue it to the next beat or bar.</p>
+              <div class="scene-controls">
+                <label class="ctl">
+                  <span class="ctl-head"><span>Trigger on</span></span>
+                  <select id="quantize-select" class="select-input" aria-label="Scene trigger quantize">
+                    <option value="immediate">Immediately</option>
+                    <option value="beat">Next beat</option>
+                    <option value="bar">Next bar</option>
+                    <option value="4bars">Every 4 bars</option>
+                    <option value="8bars">Every 8 bars</option>
+                    <option value="16bars">Every 16 bars</option>
+                  </select>
+                </label>
+                <label class="ctl">
+                  <span class="ctl-head"><span>Transition</span></span>
+                  <select id="transition-select" class="select-input" aria-label="Scene transition length">
+                    <option value="0">Cut · 0 beats</option>
+                    <option value="1">1 beat</option>
+                    <option value="2">2 beats</option>
+                    <option value="4">4 beats</option>
+                    <option value="8">8 beats</option>
+                  </select>
+                </label>
+              </div>
+              <form id="scene-capture-form" class="scene-capture" novalidate>
+                <input id="scene-name-input" class="text-input" type="text" maxlength="28" autocomplete="off" placeholder="New scene name (optional)" aria-label="New scene name" />
+                <button type="submit" class="btn btn-small btn-primary">Capture layers</button>
+              </form>
+              <div id="cue-status" class="cue-status" role="status" aria-live="polite">Live layers · no scene active</div>
+              <div id="scene-list" class="scene-list"></div>
+            </section>
+          </aside>
+
+          <section class="col-center group-area" aria-label="Group layer editor">
+            <section id="calibration-card" class="card calibration-card" aria-label="Moving-head calibration" hidden>
+              <div class="card-head">
+                <div>
+                  <p class="eyebrow">Aim and learn</p>
+                  <h2>Moving-head calibration</h2>
+                </div>
+                <button type="button" class="btn btn-small" data-action="stop-calibration">Done</button>
+              </div>
+              <div id="calibration-body" class="calib-body" data-hold></div>
+            </section>
+            <div class="group-tabs-row">
+              <nav id="group-tabs" class="group-tabs" aria-label="Fixture groups"></nav>
+              <button type="button" class="btn btn-small btn-ghost" data-action="add-group">+ Add group</button>
+            </div>
+            <div id="group-editor" data-hold></div>
+          </section>
+
+          <aside class="col-right">
+            <section class="card preview-card">
+              <div class="card-head">
+                <div>
+                  <p class="eyebrow">Universe 1 · live frame</p>
+                  <h2>Rig preview</h2>
+                </div>
+                <button type="button" class="btn btn-small" data-action="open-rig">Edit rig</button>
+              </div>
+              <div id="rig-grid" class="rig-grid"></div>
+              <p class="hint">The preview shows the values in the DMX frame after master, flash, and blackout.</p>
+            </section>
+
+            <section class="card output-card">
+              <div class="card-head">
+                <div>
+                  <p class="eyebrow">Output</p>
+                  <h2>Art-Net</h2>
+                </div>
+                <span id="output-mini" class="soft-badge">Universe 1</span>
+              </div>
+              <form id="output-form" data-hold novalidate>
+                <div class="switch-row">
+                  <label class="switch-label" for="out-enabled">Send Art-Net</label>
+                  <label class="switch"><input id="out-enabled" type="checkbox" /><span></span></label>
+                </div>
+                <div class="field-grid">
+                  <label class="ctl field-wide">
+                    <span class="ctl-head"><span>Host</span></span>
+                    <input id="out-host" class="text-input" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="127.0.0.1" />
+                  </label>
+                  <label class="ctl">
+                    <span class="ctl-head"><span>Port</span></span>
+                    <input id="out-port" class="text-input" type="number" inputmode="numeric" min="1" max="65535" step="1" />
+                  </label>
+                  <label class="ctl">
+                    <span class="ctl-head"><span>Universe</span></span>
+                    <input id="out-universe" class="text-input" type="number" inputmode="numeric" min="1" max="16" step="1" />
+                  </label>
+                  <label class="ctl">
+                    <span class="ctl-head"><span>Frame rate</span></span>
+                    <select id="out-fps" class="select-input">
+                      <option value="20">20 fps</option>
+                      <option value="30">30 fps</option>
+                      <option value="40">40 fps</option>
+                      <option value="44">44 fps</option>
+                      <option value="50">50 fps</option>
+                      <option value="60">60 fps</option>
+                    </select>
+                  </label>
+                </div>
+                <button type="submit" class="btn btn-small btn-primary btn-wide">Apply output settings</button>
+                <p class="hint">Art-Net uses UDP port 6454 by default. Unicast to a node or controller, or use a broadcast address on your lighting network.</p>
+              </form>
+              <div class="output-stats">
+                <canvas id="channel-strip" class="channel-strip" width="512" height="28" aria-label="Live DMX channel levels"></canvas>
+                <p id="artnet-stats" class="hint mono">Output off</p>
+              </div>
+            </section>
+          </aside>
+        </div>
+
+        <footer class="foot">
+          <span>VoidCtrl DMX · 60 Hz engine · Art-Net ArtDmx · one 512-channel universe</span>
+          <span class="mono">Shortcuts: Space tap · B blackout · hold F flash · P freeze · 1–9 scenes</span>
+        </footer>
+      </main>
+    </div>
+
+    <dialog id="rig-dialog" class="sheet" aria-labelledby="rig-dialog-title">
+      <div class="sheet-inner">
+        <div class="sheet-head">
+          <div>
+            <p class="eyebrow">Patch and presets</p>
+            <h2 id="rig-dialog-title">Rig editor</h2>
+          </div>
+          <button type="button" class="icon-btn" data-action="close-rig" aria-label="Close rig editor">×</button>
+        </div>
+        <div class="sheet-tabs" role="tablist" aria-label="Rig editor sections">
+          <button type="button" class="sheet-tab" data-rig-tab="fixtures" role="tab">Fixtures</button>
+          <button type="button" class="sheet-tab" data-rig-tab="library" role="tab">Library</button>
+          <button type="button" class="sheet-tab" data-rig-tab="palettes" role="tab">Palettes</button>
+          <button type="button" class="sheet-tab" data-rig-tab="profiles" role="tab">Profiles</button>
+        </div>
+        <div id="rig-body" class="sheet-body" data-hold></div>
+      </div>
+    </dialog>
+
+    <div id="toast-region" class="toast-region" role="status" aria-live="polite"></div>
+    <noscript><p class="noscript">VoidCtrl DMX needs JavaScript enabled.</p></noscript>
+    <script src="/dmx.js" defer></script>
+  </body>
+</html>

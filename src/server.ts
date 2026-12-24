@@ -27,6 +27,10 @@ import {
   type Control,
   type Deck,
 } from "./config.ts";
+import { DmxEngine } from "./dmx/engine.ts";
+import { dmxFeatureEnabled } from "./dmx/feature.ts";
+import { fixtureLibraryCatalog } from "./dmx/fixture-library.ts";
+import { createDefaultDmxState, normalizeDmxState } from "./dmx/model.ts";
 import { EMBEDDED_PUBLIC } from "./embedded-assets.ts";
 import { MidiOutput, type MidiPort } from "./midi.ts";
 import { OscOutput } from "./osc.ts";
@@ -43,6 +47,7 @@ const requestedPort = Number(argValue("--port") ?? process.env.VOIDCTRL_PORT ?? 
 let port =
   Number.isInteger(requestedPort) && requestedPort >= 1 && requestedPort <= 65535 ? requestedPort : 4310;
 const bindHost = argValue("--host") ?? process.env.VOIDCTRL_HOST ?? "0.0.0.0";
+const dmxEnabled = dmxFeatureEnabled();
 
 const devPublicDir = path.resolve(import.meta.dir, "..", "public");
 const packaged = !existsSync(path.join(devPublicDir, "index.html"));
@@ -54,6 +59,7 @@ const dataDir = path.resolve(
   process.env.VOIDCTRL_DATA_DIR ?? (packaged ? path.join(exeDir, "data") : path.join(devPublicDir, "..", "data")),
 );
 const configPath = path.join(dataDir, "config.json");
+const dmxPath = path.join(dataDir, "dmx.json");
 
 function saveConfigFile(value: Config): void {
   mkdirSync(dataDir, { recursive: true });
@@ -92,14 +98,42 @@ function loadConfig(): Config {
   }
 }
 
+function saveDmxFile(value: ReturnType<typeof createDefaultDmxState>): void {
+  try {
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(dmxPath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+  } catch (error) {
+    console.error("Could not save DMX settings:", error);
+  }
+}
+
+function loadDmxConfig(): ReturnType<typeof createDefaultDmxState> {
+  if (!existsSync(dmxPath)) {
+    const fresh = createDefaultDmxState();
+    saveDmxFile(fresh);
+    return fresh;
+  }
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(dmxPath, "utf8"));
+    return normalizeDmxState(parsed);
+  } catch (error) {
+    console.warn("Could not read dmx.json. VoidCtrl DMX will start with a fresh demo rig.");
+    console.warn(error);
+    const fresh = createDefaultDmxState();
+    saveDmxFile(fresh);
+    return fresh;
+  }
+}
+
 let config = loadConfig();
 
 // Choosing MadMapper brings up a compact layout: 16 cue pads and 4 knobs.
 // Replace the old 36-pad Show Sequencer layout if it is still stored.
+const MADMAPPER_TEMPLATE_CONTROLS = 20;
 function ensureMadMapperDeck(): void {
   if (config.target !== "madmapper") return;
   const hasOldLayout = config.decks.some(
-    (deck) => deck.template === "madmapper" && deck.controls.length > 16,
+    (deck) => deck.template === "madmapper" && deck.controls.length > MADMAPPER_TEMPLATE_CONTROLS,
   );
   const kept = hasOldLayout
     ? config.decks.filter((deck) => deck.template !== "madmapper")
@@ -124,6 +158,16 @@ ensureMadMapperDeck();
 
 const midi = new MidiOutput();
 const osc = new OscOutput();
+const dmx = new DmxEngine({
+  state: loadDmxConfig(),
+  save: (state: ReturnType<typeof createDefaultDmxState>) => saveDmxFile(state),
+  onConfig: () => {
+    if (dmxEnabled) broadcast(dmxMessage());
+  },
+  onStatus: (status: unknown) => {
+    if (dmxEnabled) broadcast({ type: "dmx-status", status });
+  },
+});
 const hostLabel = hostname();
 const startedAt = Date.now();
 
@@ -203,7 +247,7 @@ function refreshMidi(): boolean {
 }
 
 function missingPortMessage(): string {
-  if (!midi.supported) return "MIDI output needs the Windows desktop app.";
+  if (!midi.supported) return "MIDI output needs the Windows desktop app and a virtual port such as loopMIDI.";
   if (!portsCache.some((item) => isLoopbackPortName(item.name))) {
     return 'No loopback MIDI port found. Open loopMIDI and create a port named "VoidCTRL".';
   }
@@ -332,6 +376,7 @@ function buildState() {
     protocol: config.protocol,
     templates: LAYOUT_TEMPLATES,
     maxScenes: MAX_SCENES,
+    features: { dmx: dmxEnabled },
     destinations: config.destinations,
     decks: config.decks,
     scenes: config.scenes,
@@ -374,6 +419,10 @@ function broadcast(message: unknown): void {
 
 function broadcastState(): void {
   broadcast({ type: "state", state: buildState() });
+}
+
+function dmxMessage() {
+  return { type: "dmx", state: dmx.snapshot(), status: dmx.status() };
 }
 
 function sendSocketError(ws: Ws, requestId: unknown, error: string, extra?: Record<string, unknown>): void {
@@ -950,6 +999,10 @@ async function handleApi(request: Request, url: URL, server: IpServer): Promise<
 
   const route = `${request.method} ${url.pathname}`;
 
+  if (!dmxEnabled && url.pathname.startsWith("/api/dmx/")) {
+    return json({ ok: false, error: "Not found." }, 404);
+  }
+
   if (route === "GET /api/state") {
     if (url.searchParams.get("refresh") === "1" && auth.local) {
       if (refreshMidi()) broadcastState();
@@ -1023,6 +1076,25 @@ async function handleApi(request: Request, url: URL, server: IpServer): Promise<
     return json({ ok: true, youAreLocal: auth.local, state: buildState() });
   }
 
+  if (route === "GET /api/dmx/state") {
+    return json({ ok: true, youAreLocal: auth.local, state: dmx.snapshot(), status: dmx.status() });
+  }
+
+  if (route === "GET /api/dmx/library") {
+    return json({ ok: true, ...fixtureLibraryCatalog() });
+  }
+
+  if (route === "POST /api/dmx/action") {
+    const parsed = await readJsonBody(request);
+    if (!parsed.ok) return json({ ok: false, error: parsed.error }, 400);
+    const action = typeof parsed.body.action === "string" ? parsed.body.action : "";
+    const payload = { ...parsed.body };
+    delete payload.action;
+    const result = dmx.applyAction(action, payload) as { ok: boolean; error?: string };
+    if (!result.ok) return json({ ok: false, error: result.error }, 400);
+    return json({ ok: true, youAreLocal: true, result, state: dmx.snapshot(), status: dmx.status() });
+  }
+
   return json({ ok: false, error: "Not found." }, 404);
 }
 
@@ -1041,6 +1113,29 @@ const MIME_TYPES: Record<string, string> = {
   ".txt": "text/plain; charset=utf-8",
 };
 
+function dmxDisabledPage(): Response {
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>VoidCtrl DMX</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b0c10;color:#e9ecf1;font:16px/1.5 system-ui,sans-serif;text-align:center;padding:24px}a{color:#b388ff}h1{font-size:1.4rem;margin:0 0 8px}p{margin:6px 0}</style>
+</head>
+<body>
+<main>
+<h1>VoidCtrl DMX is off</h1>
+<p>This copy of VoidCtrl has the DMX feature turned off.</p>
+<p><a href="/">Back to VoidCtrl</a></p>
+</main>
+</body>
+</html>`;
+  return new Response(html, {
+    status: 403,
+    headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+  });
+}
+
 function serveStatic(pathname: string, method: string): Response {
   let decoded: string;
   try {
@@ -1049,11 +1144,18 @@ function serveStatic(pathname: string, method: string): Response {
     return new Response("Bad request", { status: 400 });
   }
   if (decoded === "/") decoded = "/index.html";
+  if (decoded === "/dmx" || decoded === "/dmx/") decoded = "/dmx.html";
 
   const filePath = path.resolve(publicDir, `.${decoded}`);
   const rootPrefix = publicDir.endsWith(path.sep) ? publicDir : `${publicDir}${path.sep}`;
   if (filePath !== publicDir && !filePath.startsWith(rootPrefix)) {
     return new Response("Not found", { status: 404 });
+  }
+
+  if (!dmxEnabled) {
+    const lower = decoded.toLowerCase();
+    if (lower === "/dmx" || lower === "/dmx/" || lower === "/dmx.html") return dmxDisabledPage();
+    if (lower === "/dmx.css" || lower === "/dmx.js") return new Response("Not found", { status: 404 });
   }
 
   const headers: Record<string, string> = {
@@ -1316,6 +1418,13 @@ async function startServer() {
     open(ws) {
       clients.add(ws);
       broadcastState();
+      if (dmxEnabled) {
+        try {
+          ws.send(JSON.stringify(dmxMessage()));
+        } catch {
+          // The client may have closed already.
+        }
+      }
     },
     close(ws) {
       clients.delete(ws);
@@ -1346,6 +1455,7 @@ async function startServer() {
 }
 
 const server = await startServer();
+if (dmxEnabled) dmx.start();
 
 refreshMidi();
 await refreshPairing(true);
@@ -1381,6 +1491,18 @@ if (config.protocol === "osc") {
 if (config.protocol === "midi" && midi.supported && !portsCache.some((item) => isLoopbackPortName(item.name))) {
   console.log("  Need a virtual MIDI port? Install loopMIDI: https://www.tobias-erichsen.de/software/loopmidi.html");
 }
+if (dmxEnabled) {
+  console.log(`  VoidCtrl DMX: ${localUrl()}/dmx`);
+  if (dmx.state.output.enabled) {
+    console.log(
+      `  Art-Net: universe ${dmx.state.output.universe + 1}, sending to ${dmx.state.output.host}:${dmx.state.output.port} at ${dmx.state.output.fps} fps`,
+    );
+  } else {
+    console.log("  Art-Net: off. Turn it on in VoidCtrl DMX.");
+  }
+} else {
+  console.log("  VoidCtrl DMX: off (VOIDCTRL_DMX=off or --no-dmx).");
+}
 console.log("");
 
 setTimeout(() => {
@@ -1403,6 +1525,7 @@ function shutdown(): void {
   } catch {
     // Server may already be closed.
   }
+  dmx.stop();
   midi.close();
   osc.close();
   process.exit(0);
@@ -1417,4 +1540,5 @@ process.on("exit", () => {
   }
   midi.close();
   osc.close();
+  dmx.stop();
 });
