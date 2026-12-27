@@ -179,6 +179,8 @@
   let librarySelection = null;
   let libraryGroupId = null;
   let libraryAddress = "";
+  let lastRecordNoteAt = 0;
+  let recordNotePrimed = false;
   const LIBRARY_PAGE_SIZE = 40;
 
   const debounces = new Map();
@@ -613,6 +615,8 @@
     renderedRev = state.rev;
     needsRender = false;
     renderScenes();
+    renderClips();
+    renderInputForm();
     renderGroupTabs();
     renderGroupEditor();
     renderPreviewList();
@@ -649,6 +653,46 @@
         </div>`,
       )
       .join("");
+  }
+
+  function renderClips() {
+    const list = $("#clip-list");
+    if (!list) return;
+    const clips = state.clips || [];
+    const count = $("#loop-count");
+    if (count) count.textContent = `${clips.length} / 16`;
+    if (clips.length === 0) {
+      list.innerHTML =
+        '<div class="scene-empty">No loops yet. Turn on Listen for Art-Net, start the clock, then press Record for 1 to 16 bars.</div>';
+      return;
+    }
+    list.innerHTML = clips
+      .map((clip) => {
+        const channels = Array.isArray(clip.tracks) ? clip.tracks.length : 0;
+        const meta = `${clip.bars} bar${clip.bars === 1 ? "" : "s"} · ${channels} ch`;
+        return `
+        <div class="scene-item clip-item" data-clip-item="${esc(clip.id)}">
+          <button type="button" class="scene-trigger" data-action="play-clip" data-clip-id="${esc(clip.id)}" title="Play ${esc(clip.name)} (starts on beat 1)">
+            <span class="scene-index" data-clip-toggle aria-hidden="true">▶</span>
+            <span class="scene-name">${esc(clip.name)}</span>
+            <span class="clip-meta mono">${esc(meta)}</span>
+          </button>
+          <button type="button" class="icon-btn" data-action="rename-clip" data-clip-id="${esc(clip.id)}" aria-label="Rename ${esc(clip.name)}" title="Rename">✎</button>
+          <button type="button" class="icon-btn" data-action="remove-clip" data-clip-id="${esc(clip.id)}" aria-label="Delete ${esc(clip.name)}" title="Delete">×</button>
+        </div>`;
+      })
+      .join("");
+    if (status) applyClipStatus(status);
+  }
+
+  function renderInputForm() {
+    const input = state.input || { enabled: false, port: 6454, universe: 0 };
+    const enabled = $("#in-enabled");
+    const port = $("#in-port");
+    const universe = $("#in-universe");
+    if (enabled) enabled.checked = Boolean(input.enabled);
+    if (port) port.value = input.port;
+    if (universe) universe.value = input.universe + 1;
   }
 
   function renderGroupTabs() {
@@ -1692,7 +1736,88 @@
 
     applyPreview();
     syncCalibration(next);
+    applyClipStatus(next);
+    applyRecorderStatus(next);
     drawChannelStrip(next.channels);
+  }
+
+  function applyClipStatus(next) {
+    const clip = next.clip || null;
+    for (const item of $$("#clip-list [data-clip-item]")) {
+      const id = item.dataset.clipItem;
+      const active = Boolean(clip && clip.clipId === id);
+      item.classList.toggle("is-active", Boolean(active && clip.playing));
+      item.classList.toggle("is-queued", Boolean(active && clip.waitingForBar));
+      const toggle = $("[data-clip-toggle]", item);
+      if (toggle) toggle.textContent = active ? (clip.waitingForBar ? "…" : "■") : "▶";
+      const trigger = $('[data-action="play-clip"]', item);
+      if (trigger && clip) trigger.title = active ? `Stop ${clip.name}` : `Play ${clip.name} (starts on beat 1)`;
+    }
+  }
+
+  function applyRecorderStatus(next) {
+    const recorder = next.recorder;
+    if (!recorder) return;
+    const stats = $("#input-stats");
+    if (stats) {
+      if (recorder.error) {
+        stats.textContent = recorder.error;
+      } else if (!state?.input?.enabled) {
+        stats.textContent = "Listener off. Turn on Listen for Art-Net to receive.";
+      } else if (recorder.receiving) {
+        stats.textContent = `Receiving from ${recorder.source || "your network"} · universe ${recorder.universe + 1} · ${recorder.packets.toLocaleString()} frames`;
+      } else if (recorder.listening) {
+        stats.textContent = `Listening on UDP ${recorder.port} · universe ${recorder.universe + 1} · no frames yet`;
+      } else {
+        stats.textContent = `Opening UDP ${recorder.port}…`;
+      }
+    }
+
+    const recording = recorder.recording;
+    const recordBtn = $("#loop-record-btn");
+    const cancelBtn = $("#loop-cancel-btn");
+    const progress = $("#loop-progress");
+    const bar = $("#loop-progress-bar");
+    const statusEl = $("#loop-status");
+    if (recordBtn) recordBtn.disabled = Boolean(recording);
+    if (cancelBtn) cancelBtn.hidden = !recording;
+    if (progress) progress.hidden = !recording;
+    if (bar) bar.style.width = recording ? `${Math.round(recording.progress * 100)}%` : "0%";
+
+    if (statusEl) {
+      statusEl.classList.remove("is-active", "is-queued", "is-recording");
+      if (recording) {
+        const beatInBar = Math.floor(recording.elapsedBeats % Math.max(1, recording.beatsPerBar));
+        const barNow = Math.min(recording.bars, Math.floor(recording.elapsedBeats / Math.max(1, recording.beatsPerBar)) + 1);
+        const beatText = recording.beatsPerBar === 4 ? `bar ${barNow} of ${recording.bars}` : `bar ${barNow} of ${recording.bars} · beat ${Math.min(recording.beatsPerBar, beatInBar + 1)}`;
+        statusEl.textContent = `Recording "${recording.name}" · ${beatText} · ${recording.channels} ch · ${recording.secondsLeft.toFixed(1)} s left. Follows the clock.`;
+        statusEl.classList.add("is-recording");
+      } else if (next.clip) {
+        const clip = next.clip;
+        if (clip.waitingForBar) {
+          statusEl.textContent = `Loop "${clip.name}" starts on beat 1 · ${clip.beatsUntil.toFixed(1)} beats away`;
+          statusEl.classList.add("is-queued");
+        } else {
+          const barNow = Math.min(clip.bars, Math.floor(clip.positionBeats / Math.max(1, state.beatsPerBar)) + 1);
+          statusEl.textContent = `Playing loop "${clip.name}" · bar ${barNow} of ${clip.bars} · loops on beat 1`;
+          statusEl.classList.add("is-active");
+        }
+      } else {
+        statusEl.textContent = recorder.listening ? "Idle · no loop playing" : "Idle · Art-Net input is off";
+      }
+    }
+
+    const note = recorder.note;
+    if (!recordNotePrimed) {
+      recordNotePrimed = true;
+      lastRecordNoteAt = note ? note.at : 0;
+      return;
+    }
+    if (note && note.at !== lastRecordNoteAt) {
+      lastRecordNoteAt = note.at;
+      const kind = note.kind === "ok" ? "ok" : note.kind === "error" ? "error" : "";
+      toast(note.text, kind, "record-note");
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -2148,6 +2273,36 @@
         void dmxAction("clearCalibration", { fixtureId: session.fixtureId });
         break;
       }
+      case "cancel-record": {
+        void dmxAction("cancelRecord", {});
+        break;
+      }
+      case "play-clip": {
+        const clipId = target.dataset.clipId;
+        const current = status?.clip;
+        if (current && current.clipId === clipId) void dmxAction("stopClip", {});
+        else void dmxAction("playClip", { clipId });
+        break;
+      }
+      case "rename-clip": {
+        const clip = (state.clips || []).find((item) => item.id === target.dataset.clipId);
+        if (!clip) return;
+        const name = window.prompt("Rename loop", clip.name);
+        if (name === null) return;
+        if (!name.trim()) {
+          toast("Give the loop a name.", "error", "clip-name");
+          return;
+        }
+        void dmxAction("renameClip", { clipId: clip.id, name: name.trim() });
+        break;
+      }
+      case "remove-clip": {
+        const clip = (state.clips || []).find((item) => item.id === target.dataset.clipId);
+        if (!clip) return;
+        if (!window.confirm(`Delete loop "${clip.name}"?`)) return;
+        void dmxAction("removeClip", { clipId: clip.id });
+        break;
+      }
       default:
         break;
     }
@@ -2340,6 +2495,26 @@
       const fps = Number($("#out-fps").value);
       const res = await dmxAction("setOutput", { enabled, host, port, fps, universe });
       if (res.ok) toast(enabled ? "Art-Net output is on." : "Art-Net output is off.", "ok", "output-saved");
+      return;
+    }
+
+    if (form.id === "input-form") {
+      event.preventDefault();
+      const enabled = $("#in-enabled").checked;
+      const port = Number($("#in-port").value);
+      const universe = Number($("#in-universe").value) - 1;
+      const res = await dmxAction("setInput", { enabled, port, universe });
+      if (res.ok) toast(enabled ? "Art-Net input is on." : "Art-Net input is off.", "ok", "input-saved");
+      return;
+    }
+
+    if (form.id === "loop-record-form") {
+      event.preventDefault();
+      const input = $("#loop-name-input");
+      const name = input.value.trim();
+      const bars = Number($("#loop-bars").value);
+      const res = await dmxAction("recordClip", { name, bars });
+      if (res.ok) input.value = "";
       return;
     }
 

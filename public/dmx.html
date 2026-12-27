@@ -159,6 +159,55 @@
               <div id="cue-status" class="cue-status" role="status" aria-live="polite">Live layers · no scene active</div>
               <div id="scene-list" class="scene-list"></div>
             </section>
+
+            <section class="card loop-card" aria-label="Art-Net input and recorded loops">
+              <div class="card-head">
+                <div>
+                  <p class="eyebrow">Art-Net in · MadMapper</p>
+                  <h2>Recorded loops</h2>
+                </div>
+                <span id="loop-count" class="soft-badge">0 / 16</span>
+              </div>
+              <p class="hint">Record the DMX values another app sends over Art-Net for 1 to 16 bars. Play the loop back on beat 1. Turn off <strong>Send Art-Net</strong> to the same node while you record.</p>
+              <form id="input-form" data-hold novalidate>
+                <div class="switch-row">
+                  <label class="switch-label" for="in-enabled">Listen for Art-Net</label>
+                  <label class="switch"><input id="in-enabled" type="checkbox" /><span></span></label>
+                </div>
+                <div class="field-grid loop-input-grid">
+                  <label class="ctl narrow">
+                    <span class="ctl-head"><span>UDP port</span></span>
+                    <input id="in-port" class="text-input" type="number" inputmode="numeric" min="1" max="65535" step="1" />
+                  </label>
+                  <label class="ctl narrow">
+                    <span class="ctl-head"><span>Universe</span></span>
+                    <input id="in-universe" class="text-input" type="number" inputmode="numeric" min="1" max="16" step="1" />
+                  </label>
+                </div>
+                <button type="submit" class="btn btn-small btn-wide">Apply input settings</button>
+                <p id="input-stats" class="hint mono loop-stats">Listener off</p>
+              </form>
+              <form id="loop-record-form" class="scene-capture loop-record" data-hold novalidate>
+                <input id="loop-name-input" class="text-input" type="text" maxlength="28" autocomplete="off" placeholder="New loop name (optional)" aria-label="New loop name" />
+                <div class="loop-record-row">
+                  <label class="ctl">
+                    <span class="ctl-head"><span>Length</span></span>
+                    <select id="loop-bars" class="select-input" aria-label="Loop length in bars">
+                      <option value="1">1 bar</option>
+                      <option value="2">2 bars</option>
+                      <option value="4" selected>4 bars</option>
+                      <option value="8">8 bars</option>
+                      <option value="16">16 bars</option>
+                    </select>
+                  </label>
+                  <button type="submit" id="loop-record-btn" class="btn btn-small btn-primary">Record</button>
+                  <button type="button" id="loop-cancel-btn" class="btn btn-small" data-action="cancel-record" hidden>Cancel</button>
+                </div>
+              </form>
+              <div id="loop-progress" class="loop-progress" hidden><i id="loop-progress-bar"></i></div>
+              <div id="loop-status" class="cue-status" role="status" aria-live="polite">Idle · no loop playing</div>
+              <div id="clip-list" class="scene-list"></div>
+            </section>
           </aside>
 
           <section class="col-center group-area" aria-label="Group layer editor">

@@ -6,6 +6,9 @@ export const MAX_FIXTURES = 64;
 export const MAX_GROUPS = 16;
 export const MAX_PALETTES = 24;
 export const MAX_SCENES = 24;
+export const MAX_CLIPS = 16;
+export const MAX_CLIP_POINTS = 400_000;
+export const CLIP_BARS_CHOICES = [1, 2, 4, 8, 16];
 export const MAX_MODULATORS = 8;
 export const MAX_PROFILE_CHANNELS = 64;
 export const MAX_PALETTE_COLORS = 8;
@@ -318,6 +321,34 @@ export interface DmxOutputSettings {
   universe: number;
 }
 
+export interface DmxInputSettings {
+  enabled: boolean;
+  port: number;
+  /** Art-Net input universe, 0 to 15. */
+  universe: number;
+}
+
+/** One recorded value change: [beat offset from loop start, DMX value 0 to 255]. */
+export type ClipPoint = [number, number];
+
+export interface ClipTrack {
+  /** DMX channel, 1 to 512. */
+  channel: number;
+  /** Sorted by beat. A saved loop always starts at beat 0. */
+  points: ClipPoint[];
+}
+
+/** A loop recorded from Art-Net input. Each channel holds its value between points. */
+export interface DmxClip {
+  id: string;
+  name: string;
+  bars: number;
+  beatsPerBar: number;
+  /** Art-Net universe that was recorded, 0 to 15. */
+  universe: number;
+  tracks: ClipTrack[];
+}
+
 export interface DmxState {
   version: 1;
   rev: number;
@@ -328,11 +359,13 @@ export interface DmxState {
   quantize: Quantize;
   transitionBeats: number;
   output: DmxOutputSettings;
+  input: DmxInputSettings;
   fixtures: DmxFixture[];
   customProfiles: FixtureProfile[];
   groups: DmxGroup[];
   palettes: DmxPalette[];
   scenes: DmxScene[];
+  clips: DmxClip[];
 }
 
 export type Result<T> = { ok: true } & T | { ok: false; error: string };
@@ -361,6 +394,10 @@ export function normalizeHexColor(value: unknown): string | null {
   let hex = match[1].toLowerCase();
   if (hex.length === 3) hex = hex.split("").map((part) => part + part).join("");
   return `#${hex}`;
+}
+
+export function clipLoopBeats(clip: Pick<DmxClip, "bars" | "beatsPerBar">): number {
+  return clip.bars * clip.beatsPerBar;
 }
 
 export function hexToRgb(hex: string): [number, number, number] {
@@ -537,11 +574,13 @@ export function createDefaultDmxState(): DmxState {
     quantize: "bar",
     transitionBeats: 2,
     output: { enabled: false, host: "127.0.0.1", port: 6454, fps: 40, universe: 0 },
+    input: { enabled: false, port: 6454, universe: 0 },
     fixtures,
     customProfiles: [],
     groups: [wash, spots],
     palettes,
     scenes: [],
+    clips: [],
   };
 }
 
@@ -756,6 +795,55 @@ function sanitizePanTiltPoint(input: unknown): PanTiltPoint | null {
   return { pan: round(Math.min(1, Math.max(0, pan)), 5), tilt: round(Math.min(1, Math.max(0, tilt)), 5) };
 }
 
+/** Checks a saved recorded loop. Invalid tracks and points are skipped. */
+export function sanitizeClip(input: unknown, existingId?: string): Result<{ clip: DmxClip }> {
+  if (!isRecord(input)) return { ok: false, error: "The loop is not valid." };
+  const name = cleanName(input.name, 28);
+  if (!name) return { ok: false, error: "Give the loop a name." };
+  const bars = Integer(input.bars);
+  if (bars === null || !CLIP_BARS_CHOICES.includes(bars)) {
+    return { ok: false, error: "Loop length must be 1, 2, 4, 8, or 16 bars." };
+  }
+  const beatsPerBar = Integer(input.beatsPerBar) ?? 4;
+  if (beatsPerBar < 1 || beatsPerBar > 16) return { ok: false, error: "Beats per bar must be from 1 to 16." };
+  const universe = Integer(input.universe) ?? 0;
+  if (universe < 0 || universe > 15) return { ok: false, error: "Universe must be from 1 to 16." };
+  const loopBeats = bars * beatsPerBar;
+  const tracks: ClipTrack[] = [];
+  let totalPoints = 0;
+  if (Array.isArray(input.tracks)) {
+    for (const raw of input.tracks) {
+      if (!isRecord(raw) || tracks.length >= DMX_CHANNELS) continue;
+      const channel = Integer(raw.channel);
+      if (channel === null || channel < 1 || channel > DMX_CHANNELS) continue;
+      if (tracks.some((track) => track.channel === channel)) continue;
+      if (!Array.isArray(raw.points)) continue;
+      const points: ClipPoint[] = [];
+      for (const rawPoint of raw.points) {
+        if (!Array.isArray(rawPoint) || rawPoint.length < 2) continue;
+        const beat = Number(rawPoint[0]);
+        const value = Number(rawPoint[1]);
+        if (!Number.isFinite(beat) || !Number.isFinite(value) || beat < 0 || beat >= loopBeats) continue;
+        const point: ClipPoint = [round(beat, 3), Math.min(255, Math.max(0, Math.round(value)))];
+        const last = points[points.length - 1];
+        if (last && point[0] < last[0]) continue;
+        if (last && last[0] === point[0]) {
+          last[1] = point[1];
+          continue;
+        }
+        points.push(point);
+        totalPoints += 1;
+        if (totalPoints >= MAX_CLIP_POINTS) break;
+      }
+      if (points.length > 0 && points[0][0] > 0) points.unshift([0, 0]);
+      if (points.length > 0) tracks.push({ channel, points });
+      if (totalPoints >= MAX_CLIP_POINTS) break;
+    }
+  }
+  tracks.sort((a, b) => a.channel - b.channel);
+  return { ok: true, clip: { id: existingId ?? dmxId("c"), name, bars, beatsPerBar, universe, tracks } };
+}
+
 /** Checks a calibration object. null or an empty object clears the calibration. */
 export function sanitizeCalibration(input: unknown): Result<{ calibration: FixtureCalibration | null }> {
   if (input === null || input === undefined) return { ok: true, calibration: null };
@@ -908,6 +996,29 @@ export function normalizeDmxState(input: unknown): DmxState {
       universe: Math.round(numberIn(input.output.universe, 0, 15, defaults.output.universe)),
     };
   }
+
+  if (isRecord(input.input)) {
+    state.input = {
+      enabled: input.input.enabled === true,
+      port: validPort(input.input.port) ?? defaults.input.port,
+      universe: Math.round(numberIn(input.input.universe, 0, 15, defaults.input.universe)),
+    };
+  }
+
+  // Recorded loops are independent of the rig, so they survive a reset of the rig section.
+  const clips: DmxClip[] = [];
+  if (Array.isArray(input.clips)) {
+    for (const raw of input.clips) {
+      if (!isRecord(raw) || clips.length >= MAX_CLIPS) continue;
+      const rawId =
+        typeof raw.id === "string" && /^[A-Za-z0-9_-]{1,48}$/.test(raw.id) && !clips.some((clip) => clip.id === raw.id)
+          ? raw.id
+          : dmxId("c");
+      const checked = sanitizeClip(raw, rawId);
+      if (checked.ok) clips.push(checked.clip);
+    }
+  }
+  state.clips = clips;
 
   // Custom profiles. Keep built-in ids reserved.
   const customProfiles: FixtureProfile[] = [];

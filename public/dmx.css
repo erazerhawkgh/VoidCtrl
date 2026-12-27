@@ -1030,6 +1030,79 @@ body.is-blackout .hero {
   }
 }
 
+/* Recorded loops ---------------------------------------------------------- */
+
+.loop-card {
+  padding: 18px;
+}
+
+.loop-card .scene-capture {
+  margin-bottom: 8px;
+}
+
+.loop-card .switch-row {
+  margin-bottom: 9px;
+}
+
+.loop-stats {
+  margin: 8px 0 0;
+  word-break: break-word;
+}
+
+.loop-record-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 6px;
+  align-items: end;
+}
+
+.loop-record-row .select-input {
+  width: 100%;
+}
+
+.loop-record-row .btn {
+  min-height: 34px;
+}
+
+.loop-progress {
+  height: 4px;
+  margin: 2px 0 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.loop-progress i {
+  display: block;
+  width: 0%;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 0.12s linear;
+}
+
+.loop-card .cue-status {
+  margin-bottom: 10px;
+}
+
+.cue-status.is-recording {
+  border-style: solid;
+  border-color: rgba(255, 93, 143, 0.45);
+  background: rgba(255, 93, 143, 0.08);
+  color: #ffc0d4;
+}
+
+.clip-item .scene-name {
+  flex: 1;
+}
+
+.clip-meta {
+  flex: none;
+  color: var(--muted);
+  font-size: 9px;
+  white-space: nowrap;
+}
+
 /* Group tabs and editor --------------------------------------------------- */
 
 .group-tabs-row {

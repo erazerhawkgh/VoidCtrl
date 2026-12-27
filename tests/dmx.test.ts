@@ -7,6 +7,7 @@ import {
   applyOverrides,
   buildPreview,
   cycleDurationMs,
+  decodeArtNetDmx,
   distributionOffset,
   encodeArtNetDmx,
   evaluateFrame,
@@ -629,6 +630,221 @@ describe("colour models", () => {
   });
 });
 
+
+describe("Art-Net input and recorded loops", () => {
+  function freeUdpPort(): Promise<number> {
+    return new Promise((resolve, reject) => {
+      const probe = dgram.createSocket("udp4");
+      probe.once("error", reject);
+      probe.bind(0, "127.0.0.1", () => {
+        const port = probe.address().port;
+        probe.close(() => resolve(port));
+      });
+    });
+  }
+
+  function emptyRigState(): DmxState {
+    const state = singleRgbState();
+    state.fixtures = [];
+    state.groups = [];
+    state.scenes = [];
+    return state;
+  }
+
+  test("decodes ArtDmx packets and rejects other packets", () => {
+    const frame = new Uint8Array(512);
+    frame[0] = 12;
+    frame[511] = 240;
+    const packet = encodeArtNetDmx(frame, 5, 9);
+    const decoded = decodeArtNetDmx(packet);
+    expect(decoded?.universe).toBe(5);
+    expect(decoded?.sequence).toBe(9);
+    expect(decoded?.data.length).toBe(512);
+    expect(decoded?.data[0]).toBe(12);
+    expect(decoded?.data[511]).toBe(240);
+    expect(decodeArtNetDmx(new Uint8Array(10))).toBeNull();
+    const wrongOpcode = new Uint8Array(packet);
+    wrongOpcode[9] = 0x20;
+    expect(decodeArtNetDmx(wrongOpcode)).toBeNull();
+  });
+
+  test("records Art-Net frames for the set bars and plays them back on beat 1", async () => {
+    const state = emptyRigState();
+    state.bpm = 120; // 1 beat = 500 ms, 1 bar = 2000 ms
+    state.running = true;
+    state.input = { enabled: false, port: await freeUdpPort(), universe: 0 };
+    let now = 1_000_000;
+    const engine = makeEngine(state, () => now);
+
+    const started = engine.applyAction("recordClip", { name: "MadMapper", bars: 1 });
+    expect(started.ok).toBe(true);
+    expect(state.input.enabled).toBe(true); // recording turns the listener on
+    expect(engine.status(now).recorder.recording?.bars).toBe(1);
+
+    // Beat 0: channels 1 and 2 light up.
+    const frame = new Uint8Array(512);
+    frame[0] = 100;
+    frame[1] = 10;
+    engine.ingestArtNet(0, frame, now);
+    now += 500; // beat 1
+    frame[0] = 200;
+    engine.ingestArtNet(0, frame, now);
+    now += 500; // beat 2
+    frame[0] = 0;
+    frame[1] = 99;
+    engine.ingestArtNet(0, frame, now);
+    now += 1000; // beat 4: end of 1 bar
+    engine.tick(now);
+
+    expect(state.clips.length).toBe(1);
+    const clip = state.clips[0];
+    expect(clip.name).toBe("MadMapper");
+    expect(clip.bars).toBe(1);
+    expect(clip.beatsPerBar).toBe(4);
+    expect(clip.tracks.map((track) => track.channel)).toEqual([1, 2]);
+    expect(clip.tracks[0].points).toEqual([[0, 100], [1, 200], [2, 0]]);
+    expect(clip.tracks[1].points).toEqual([[0, 10], [2, 99]]);
+    expect(engine.status(now).recorder.recording).toBeNull();
+    expect(engine.status(now).recorder.note?.kind).toBe("ok");
+
+    // The saved loop survives a save and reload of dmx.json.
+    const reloaded = normalizeDmxState(JSON.parse(JSON.stringify(state)));
+    expect(reloaded.clips).toEqual(state.clips);
+
+    // Beat 4 is a bar boundary, so the loop starts at once.
+    const played = engine.applyAction("playClip", { clipId: clip.id });
+    expect(played.ok).toBe(true);
+    expect(engine.status(now).clip?.playing).toBe(true);
+    expect(engine.status(now).channels[0]).toBe(100);
+    expect(engine.status(now).channels[1]).toBe(10);
+
+    now += 500; // beat 5, loop offset 1
+    engine.tick(now);
+    expect(engine.status(now).channels[0]).toBe(200);
+    now += 500; // beat 6, loop offset 2
+    engine.tick(now);
+    expect(engine.status(now).channels[0]).toBe(0);
+    expect(engine.status(now).channels[1]).toBe(99);
+    now += 1000; // beat 8, the loop wraps to offset 0
+    engine.tick(now);
+    expect(engine.status(now).clip?.positionBeats).toBe(0);
+    expect(engine.status(now).channels[0]).toBe(100);
+
+    // Blackout still reaches a recorded loop.
+    engine.applyAction("setTransport", { blackout: true });
+    expect(engine.status(now).channels[0]).toBe(0);
+    engine.applyAction("setTransport", { blackout: false });
+
+    // Stop gives the frame back to the engine (the empty rig outputs zero).
+    engine.applyAction("stopClip", {});
+    engine.tick(now);
+    expect(engine.status(now).clip).toBeNull();
+    expect(engine.status(now).channels[0]).toBe(0);
+
+    engine.stop();
+  });
+
+  test("queues a loop to the next bar and refuses to record with the clock paused", async () => {
+    const state = emptyRigState();
+    state.bpm = 120;
+    state.input = { enabled: false, port: await freeUdpPort(), universe: 0 };
+    state.clips = [
+      {
+        id: "c_one",
+        name: "One",
+        bars: 1,
+        beatsPerBar: 4,
+        universe: 0,
+        tracks: [{ channel: 3, points: [[0, 77], [2, 33]] }],
+      },
+    ];
+    let now = 2_000_000;
+    const engine = makeEngine(state, () => now);
+
+    // Start recording in the middle of a bar: the first packet lands at beat 0.
+    now += 500; // beat 1
+    expect(engine.applyAction("recordClip", { bars: 2 }).ok).toBe(true);
+    const frame = new Uint8Array(512);
+    frame[4] = 5;
+    engine.ingestArtNet(0, frame, now);
+    engine.ingestArtNet(1, frame, now); // another universe is ignored
+    engine.applyAction("cancelRecord", {});
+    expect(state.clips.length).toBe(1);
+    expect(engine.status(now).recorder.note?.kind).toBe("info");
+
+    // Play in the middle of a bar: the loop waits for the next bar, beat 4.
+    expect(engine.applyAction("playClip", { clipId: "c_one" }).ok).toBe(true);
+    let status = engine.status(now);
+    expect(status.clip?.waitingForBar).toBe(true);
+    expect(status.clip?.beatsUntil).toBeCloseTo(3, 5);
+    engine.tick(now);
+    expect(engine.status(now).channels[2]).toBe(0); // the engine still owns the frame
+
+    now += 1500; // beat 4
+    engine.tick(now);
+    status = engine.status(now);
+    expect(status.clip?.playing).toBe(true);
+    expect(status.clip?.positionBeats).toBe(0);
+    expect(status.channels[2]).toBe(77);
+    now += 1000; // beat 6, offset 2
+    engine.tick(now);
+    expect(engine.status(now).channels[2]).toBe(33);
+
+    expect(engine.applyAction("renameClip", { clipId: "c_one", name: "Renamed" }).ok).toBe(true);
+    expect(state.clips[0].name).toBe("Renamed");
+    expect(engine.applyAction("removeClip", { clipId: "c_one" }).ok).toBe(true);
+    expect(state.clips.length).toBe(0);
+    expect(engine.status(now).clip).toBeNull();
+
+    engine.applyAction("setRunning", { running: false });
+    expect(engine.applyAction("recordClip", { bars: 1 }).ok).toBe(false);
+    engine.stop();
+  });
+
+  test("reports an error when no Art-Net packets arrive", async () => {
+    const state = emptyRigState();
+    state.bpm = 120;
+    state.input = { enabled: false, port: await freeUdpPort(), universe: 2 };
+    let now = 3_000_000;
+    const engine = makeEngine(state, () => now);
+    expect(engine.applyAction("recordClip", { bars: 1 }).ok).toBe(true);
+    now += 2000;
+    engine.tick(now);
+    expect(state.clips.length).toBe(0);
+    const note = engine.status(now).recorder.note;
+    expect(note?.kind).toBe("error");
+    expect(note?.text).toContain("universe 3");
+    engine.stop();
+  });
+
+  test("receives ArtDmx over UDP on the configured port and universe", async () => {
+    const port = await freeUdpPort();
+    const state = emptyRigState();
+    state.input = { enabled: true, port, universe: 4 };
+    const now = 4_000_000;
+    const engine = makeEngine(state, () => now);
+    engine.start();
+    for (let tries = 0; tries < 100 && !engine.status(now).recorder.listening; tries += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(engine.status(now).recorder.listening).toBe(true);
+
+    const sender = dgram.createSocket("udp4");
+    const frame = new Uint8Array(512);
+    frame[9] = 42;
+    const packet = encodeArtNetDmx(frame, 4, 1);
+    await new Promise<void>((resolve) => sender.send(packet, port, "127.0.0.1", () => resolve()));
+    for (let tries = 0; tries < 100 && engine.status(now).recorder.packets < 1; tries += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    const status = engine.status(now);
+    expect(status.recorder.packets).toBeGreaterThanOrEqual(1);
+    expect(status.recorder.receiving).toBe(true);
+    expect(status.recorder.source).toBe("127.0.0.1");
+    sender.close();
+    engine.stop();
+  });
+});
 
 describe("fixture library", () => {
   test("ships more than 700 lamps with valid modes and channel roles", () => {

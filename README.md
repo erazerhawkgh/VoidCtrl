@@ -46,6 +46,7 @@ It starts with a demo rig: 4 RGB PARs and 4 12-channel moving heads, two groups,
 - **Scenes** – **Capture layers** stores the settings of every group. Trigger a scene immediately or queue it to the next beat, bar, 4, 8, or 16 bars. Transitions blend in beats: 0, 1, 2, 4, or 8.
 - **Live overrides** – master intensity, blackout, hold-to-flash, and freeze. Freeze holds both the clock and the last DMX frame while Art-Net keeps sending.
 - **Art-Net output** – one 512-channel universe, sent as ArtDmx (UDP 6454 by default) to a unicast or broadcast host at 20 to 60 frames per second. The engine recalculates at 60 Hz.
+- **Recorded loops (Art-Net input)** – listen for ArtDmx from another app such as MadMapper, record 1 to 16 bars at the clock tempo, and play the take back as a loop that starts on beat 1. See below.
 - **Fixture editor** – patch fixtures with start addresses and groups, use the built-in profiles, or build custom profiles of up to 64 channels by assigning a role to each channel. **Pan resolution** and **Tilt resolution** set each axis to off, 8-bit (one channel), or 16-bit (a coarse channel and a fine channel that follows it). 16-bit writes both channels; 8-bit writes only the coarse channel. Overlapping addresses are rejected.
 - **Fixture library** – open **Edit rig → Library** and search 1,518 lamps from 136 makers. Search by brand, model, fixture type, or colour model. Each lamp lists its channel modes; pick the mode that matches your fixture. The mode keeps the exact channel order of the lamp, so a dimmer before the colours works the same as the fixture manual. Pick a group and an optional start address, then press **Add fixture**. Leave the address empty to use the next free address. The engine holds shutter channels open and uses a software strobe on the dimmer. The library data comes from QLC+ fixture definitions (Apache-2.0; see `THIRD_PARTY_NOTICES.md`).
 
@@ -94,7 +95,25 @@ DMX is part of the same app and the same `VoidCTRL.exe` as the MIDI controller. 
 
 The switch is the function `dmxFeatureEnabled()` in `src/dmx/feature.ts`. A license check goes there later; no other file needs to change.
 
-Not included yet: audio beat detection, MIDI Clock input, Ableton Link, OSC input, and Art-Net recording. The clock is internal (manual BPM and tap tempo).
+### Recorded loops
+
+VoidCtrl can record the DMX values that another app sends over Art-Net (for example MadMapper) and play them back as a loop. The **Recorded loops** card is in the left column of `/dmx`.
+
+1. Point the other app's Art-Net output at this computer. Its universe must match **Universe** in the card.
+2. Turn on **Listen for Art-Net** and press **Apply input settings**. The default UDP port is 6454. The status line shows the sender address and the number of frames received. **Record** turns the listener on for you.
+3. Set the tempo, press **Resync to beat 1**, and start the other app's loop on the same beat.
+4. Pick a length of 1, 2, 4, 8, or 16 bars, type a name if you like, and press **Record**. Recording follows the clock: it stops by itself after the set number of bars and saves the take as a loop.
+5. Press a loop in the list to play it. It starts on the next bar (beat 1) and repeats with the tempo. Press it again or press **Stop** to go back to the normal engine output.
+
+Notes:
+
+- Turn off **Send Art-Net** while you record if VoidCtrl sends to the same address and node as the other app. Two controllers should not send to one node at the same time.
+- A loop stores raw channel values for the channels that changed, so 16-bit pan and tilt and every other value are kept as sent. Channels that did not change stay under the normal engine output.
+- The loop plays the recorded values as they are. **Master intensity** does not dim a loop; **Blackout**, **Flash**, and **Freeze** still work.
+- Loops are saved in `data/dmx.json`. A loop holds up to 16 bars and 16 loops can be stored. The **Length** choices are fixed at 1, 2, 4, 8, and 16 bars; the BPM at playback time sets the real speed.
+- Recording pauses when the clock pauses. You cannot record while the clock is paused.
+
+Not included yet: audio beat detection, MIDI Clock input, Ableton Link, OSC input, and MIDI learn. The clock is internal (manual BPM and tap tempo).
 
 ## Target software
 

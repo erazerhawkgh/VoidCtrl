@@ -1,4 +1,5 @@
 import dgram from "node:dgram";
+import { networkInterfaces } from "node:os";
 import {
   DMX_CHANNELS,
   MAX_FIXTURES,
@@ -6,6 +7,10 @@ import {
   MAX_PROFILE_CHANNELS,
   MAX_PALETTES,
   MAX_SCENES,
+  MAX_CLIPS,
+  MAX_CLIP_POINTS,
+  CLIP_BARS_CHOICES,
+  clipLoopBeats,
   BUILTIN_PROFILES,
   CALIBRATION_POINTS,
   QUANTIZE_MODES,
@@ -31,7 +36,10 @@ import {
   validPort,
   type CalibrationPoint,
   type ChannelRole,
+  type ClipPoint,
+  type ClipTrack,
   type Distribution,
+  type DmxClip,
   type DmxFixture,
   type FixtureCalibration,
   type DmxGroup,
@@ -153,15 +161,24 @@ export class ArtNetOutput {
   lastError: string | null = null;
   packetsSent = 0;
   lastSentAt = 0;
+  /** Local UDP port of the send socket. The input listener ignores packets from this port. */
+  boundPort: number | null = null;
 
   /** Opens the UDP socket on the first send, so a stopped engine uses no socket. */
   private openSocket(): boolean {
     if (this.socket) return true;
     try {
-      this.socket = dgram.createSocket("udp4");
-      this.socket.on("error", (error) => {
+      const socket = dgram.createSocket("udp4");
+      this.socket = socket;
+      socket.on("error", (error) => {
         this.lastError = `Art-Net error: ${error.message}`;
       });
+      socket.on("listening", () => {
+        if (this.socket !== socket) return;
+        const address = socket.address();
+        this.boundPort = address && typeof address === "object" ? address.port : null;
+      });
+      socket.bind(0);
       return true;
     } catch (error) {
       this.lastError = `Could not start Art-Net output: ${error instanceof Error ? error.message : String(error)}`;
@@ -190,6 +207,7 @@ export class ArtNetOutput {
   close(): void {
     const socket = this.socket;
     this.socket = null;
+    this.boundPort = null;
     if (!socket) return;
     try {
       socket.close();
@@ -197,6 +215,129 @@ export class ArtNetOutput {
       // Ignore a closed socket.
     }
   }
+}
+
+export interface DecodedArtDmx {
+  universe: number;
+  sequence: number;
+  data: Uint8Array;
+}
+
+/** Reads an ArtDmx packet. Returns null for other Art-Net packets or bad data. */
+export function decodeArtNetDmx(packet: Uint8Array): DecodedArtDmx | null {
+  if (packet.length < 18) return null;
+  const header = "Art-Net\0";
+  for (let index = 0; index < header.length; index += 1) {
+    if (packet[index] !== header.charCodeAt(index)) return null;
+  }
+  if (packet[8] !== 0x00 || packet[9] !== 0x50) return null;
+  const protocol = (packet[10] << 8) | packet[11];
+  if (protocol < 14) return null;
+  const universe = ((packet[15] & 0x7f) << 8) | packet[14];
+  const length = Math.min(DMX_CHANNELS, (packet[16] << 8) | packet[17]);
+  if (length < 2) return null;
+  const available = Math.min(length, packet.length - 18);
+  if (available < 2) return null;
+  return { universe, sequence: packet[12], data: packet.subarray(18, 18 + available) };
+}
+
+/** Listens for ArtDmx packets on UDP so VoidCtrl can record another controller's output. */
+export class ArtNetInput {
+  private socket: dgram.Socket | null = null;
+  private boundPort: number | null = null;
+  listening = false;
+  lastError: string | null = null;
+  onDmx:
+    | ((universe: number, data: Uint8Array, rinfo: { address: string; port: number }, now: number) => void)
+    | null = null;
+  private readonly now: () => number;
+
+  constructor(now: () => number = () => Date.now()) {
+    this.now = now;
+  }
+
+  open(port: number): void {
+    if (this.socket && this.boundPort === port) return;
+    this.close();
+    try {
+      const socket = dgram.createSocket({ type: "udp4", reuseAddr: true });
+      this.socket = socket;
+      this.boundPort = port;
+      socket.on("listening", () => {
+        if (this.socket !== socket) return;
+        this.listening = true;
+        this.lastError = null;
+      });
+      socket.on("error", (error) => {
+        if (this.socket !== socket) return;
+        this.listening = false;
+        this.lastError = `Could not listen on UDP port ${port}: ${error.message}`;
+      });
+      socket.on("message", (message, rinfo) => {
+        if (this.socket !== socket) return;
+        const decoded = decodeArtNetDmx(message);
+        if (!decoded) return;
+        this.onDmx?.(decoded.universe, decoded.data, rinfo, this.now());
+      });
+      socket.bind(port);
+    } catch (error) {
+      this.listening = false;
+      this.lastError = `Could not listen on UDP port ${port}: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  }
+
+  close(): void {
+    const socket = this.socket;
+    this.socket = null;
+    this.boundPort = null;
+    this.listening = false;
+    if (!socket) return;
+    try {
+      socket.close();
+    } catch {
+      // Ignore a closed socket.
+    }
+  }
+}
+
+/**
+ * Writes one recorded loop frame into a DMX frame. Channels with a track replace
+ * the engine value; all other channels stay as the engine rendered them.
+ */
+export function applyClipFrame(frame: Uint8Array, clip: DmxClip, offsetBeats: number): void {
+  const loopBeats = clipLoopBeats(clip);
+  if (loopBeats <= 0) return;
+  const wrapped = ((offsetBeats % loopBeats) + loopBeats) % loopBeats;
+  for (const track of clip.tracks) {
+    const channel = track.channel - 1;
+    if (channel < 0 || channel >= DMX_CHANNELS) continue;
+    const points = track.points;
+    if (points.length === 0) continue;
+    // Find the last point at or before the loop position. Points are sorted by beat.
+    let low = 0;
+    let high = points.length - 1;
+    let found = 0;
+    while (low <= high) {
+      const middle = (low + high) >> 1;
+      if (points[middle][0] <= wrapped + 1e-9) {
+        found = middle;
+        low = middle + 1;
+      } else {
+        high = middle - 1;
+      }
+    }
+    frame[channel] = points[found][1];
+  }
+}
+
+function localIpv4Addresses(): string[] {
+  const addresses: string[] = [];
+  for (const list of Object.values(networkInterfaces())) {
+    for (const item of list ?? []) {
+      if (item.family === "IPv4") addresses.push(item.address);
+    }
+  }
+  return addresses;
 }
 
 // ---------------------------------------------------------------------------
@@ -788,6 +929,49 @@ export interface DmxCalibrationSession {
   tilt: number;
 }
 
+export interface DmxRecordNote {
+  kind: "ok" | "error" | "info";
+  text: string;
+  at: number;
+}
+
+export interface DmxRecorderStatus {
+  listening: boolean;
+  port: number;
+  universe: number;
+  error: string | null;
+  receiving: boolean;
+  source: string | null;
+  packets: number;
+  recording: {
+    name: string;
+    bars: number;
+    beatsPerBar: number;
+    loopBeats: number;
+    elapsedBeats: number;
+    progress: number;
+    remainingBeats: number;
+    secondsLeft: number;
+    points: number;
+    channels: number;
+    universe: number;
+  } | null;
+  note: DmxRecordNote | null;
+}
+
+export interface DmxClipStatus {
+  clipId: string;
+  name: string;
+  bars: number;
+  loopBeats: number;
+  /** True once the loop start beat has arrived. */
+  playing: boolean;
+  /** True while the loop waits for the next bar (beat 1). */
+  waitingForBar: boolean;
+  beatsUntil: number;
+  positionBeats: number;
+}
+
 export interface DmxStatus {
   at: number;
   rev: number;
@@ -807,6 +991,8 @@ export interface DmxStatus {
   queuedCue: DmxPendingCue | null;
   transition: { progress: number; remainingBeats: number } | null;
   calibration: DmxCalibrationSession | null;
+  clip: DmxClipStatus | null;
+  recorder: DmxRecorderStatus;
   artnet: {
     enabled: boolean;
     host: string;
@@ -838,12 +1024,28 @@ interface TransitionState {
   durationBeats: number;
 }
 
+interface ActiveRecording {
+  startBeat: number;
+  bars: number;
+  beatsPerBar: number;
+  loopBeats: number;
+  universe: number;
+  name: string;
+  values: Uint8Array;
+  tracks: Map<number, ClipPoint[]>;
+  points: number;
+  received: number;
+  firstSample: boolean;
+  capped: boolean;
+}
+
 const MAX_CUSTOM_PROFILES = 64;
 
 export class DmxEngine {
   state: DmxState;
   clock: TempoClock;
   readonly output: ArtNetOutput;
+  readonly input: ArtNetInput;
   private readonly save?: (state: DmxState) => void;
   private readonly onConfig?: (state: DmxState) => void;
   private readonly onStatus?: (status: DmxStatus) => void;
@@ -861,6 +1063,12 @@ export class DmxEngine {
 
   private overrides = { blackout: false, flash: false, frozen: false };
   private calibration: DmxCalibrationSession | null = null;
+  private recording: ActiveRecording | null = null;
+  private recordNote: DmxRecordNote | null = null;
+  private clipPlayback: { clipId: string; startBeat: number } | null = null;
+  private inputPackets = 0;
+  private inputLastAt = 0;
+  private inputLastSource: string | null = null;
   private wasRunningBeforeFreeze = true;
   private pending: { sceneId: string; atBeat: number; quantize: Quantize } | null = null;
   private transition: TransitionState | null = null;
@@ -876,6 +1084,10 @@ export class DmxEngine {
     this.now = options.now ?? (() => Date.now());
     this.statusIntervalMs = 1000 / Math.min(30, Math.max(1, options.statusHz ?? 12));
     this.clock = new TempoClock(this.state.bpm, this.now(), this.state.running);
+    this.input = new ArtNetInput(this.now);
+    this.input.onDmx = (universe, data, rinfo, now) => {
+      this.ingestArtNet(universe, data, now, rinfo);
+    };
     this.render(this.now(), false);
   }
 
@@ -886,6 +1098,7 @@ export class DmxEngine {
     const now = this.now();
     this.lastSentAt = 0;
     this.lastStatusAt = 0;
+    if (this.state.input.enabled) this.input.open(this.state.input.port);
     this.timer = setInterval(() => this.tick(), 1000 / 60);
     this.tick(now);
   }
@@ -894,6 +1107,8 @@ export class DmxEngine {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     this.output.close();
+    this.input.close();
+    this.recording = null;
   }
 
   /** Advances the engine by one 60 Hz step. Tests can call this directly. */
@@ -918,6 +1133,10 @@ export class DmxEngine {
       }
     }
 
+    if (this.recording && beatPosition - this.recording.startBeat >= this.recording.loopBeats) {
+      this.finishRecording(now, false);
+    }
+
     this.render(now, true);
   }
 
@@ -939,6 +1158,16 @@ export class DmxEngine {
             target[index] = Math.round(from[index] + (target[index] - from[index]) * t);
           }
         }
+      }
+    }
+
+    if (this.clipPlayback) {
+      const playback = this.clipPlayback;
+      const clip = this.state.clips.find((item) => item.id === playback.clipId);
+      if (!clip) {
+        this.clipPlayback = null;
+      } else if (beatPosition >= playback.startBeat - 1e-9) {
+        applyClipFrame(target, clip, beatPosition - playback.startBeat);
       }
     }
 
@@ -1012,6 +1241,58 @@ export class DmxEngine {
         remainingBeats: Math.max(0, Math.round((this.transition.durationBeats - elapsed) * 1000) / 1000),
       };
     }
+    let clipStatus: DmxClipStatus | null = null;
+    if (this.clipPlayback) {
+      const clip = this.state.clips.find((item) => item.id === this.clipPlayback?.clipId);
+      if (!clip) {
+        this.clipPlayback = null;
+      } else {
+        const loopBeats = clipLoopBeats(clip);
+        const waiting = beatPosition < this.clipPlayback.startBeat - 1e-9;
+        const elapsed = beatPosition - this.clipPlayback.startBeat;
+        const offset = waiting || loopBeats <= 0 ? 0 : ((elapsed % loopBeats) + loopBeats) % loopBeats;
+        clipStatus = {
+          clipId: clip.id,
+          name: clip.name,
+          bars: clip.bars,
+          loopBeats,
+          playing: !waiting,
+          waitingForBar: waiting,
+          beatsUntil: waiting ? Math.max(0, this.clipPlayback.startBeat - beatPosition) : 0,
+          positionBeats: Math.round(offset * 1000) / 1000,
+        };
+      }
+    }
+    const recording = this.recording;
+    let recordingStatus: DmxRecorderStatus["recording"] = null;
+    if (recording) {
+      const elapsed = Math.min(recording.loopBeats, Math.max(0, beatPosition - recording.startBeat));
+      const remaining = Math.max(0, recording.loopBeats - elapsed);
+      recordingStatus = {
+        name: recording.name,
+        bars: recording.bars,
+        beatsPerBar: recording.beatsPerBar,
+        loopBeats: recording.loopBeats,
+        elapsedBeats: Math.round(elapsed * 1000) / 1000,
+        progress: recording.loopBeats > 0 ? Math.round((elapsed / recording.loopBeats) * 1000) / 1000 : 0,
+        remainingBeats: Math.round(remaining * 1000) / 1000,
+        secondsLeft: Math.round(((remaining * 60000) / Math.max(1, this.state.bpm)) * 10) / 10,
+        points: recording.points,
+        channels: recording.tracks.size,
+        universe: recording.universe,
+      };
+    }
+    const recorder: DmxRecorderStatus = {
+      listening: this.input.listening,
+      port: this.state.input.port,
+      universe: this.state.input.universe,
+      error: this.input.lastError,
+      receiving: this.inputLastAt > 0 && now - this.inputLastAt < 2000,
+      source: this.inputLastSource,
+      packets: this.inputPackets,
+      recording: recordingStatus,
+      note: this.recordNote,
+    };
     return {
       at: now,
       rev: this.state.rev,
@@ -1031,6 +1312,8 @@ export class DmxEngine {
       queuedCue,
       transition,
       calibration: this.calibration ? { ...this.calibration } : null,
+      clip: clipStatus,
+      recorder,
       artnet: {
         enabled: this.state.output.enabled,
         host: this.state.output.host,
@@ -1071,6 +1354,20 @@ export class DmxEngine {
         return this.setTransport(body, now);
       case "setOutput":
         return this.setOutput(body);
+      case "setInput":
+        return this.setInput(body);
+      case "recordClip":
+        return this.recordClip(body, now);
+      case "cancelRecord":
+        return this.cancelRecord(now);
+      case "playClip":
+        return this.playClip(body, now);
+      case "stopClip":
+        return this.stopClip(now);
+      case "renameClip":
+        return this.renameClip(body);
+      case "removeClip":
+        return this.removeClip(body, now);
       case "addGroup":
         return this.addGroup(body);
       case "updateGroup":
@@ -1253,6 +1550,248 @@ export class DmxEngine {
     this.state.output = next;
     this.lastSentAt = 0;
     this.commit();
+    return { ok: true };
+  }
+
+  // ----- Art-Net input and recorded loops ----------------------------------
+
+  private syncInputSocket(): void {
+    if (!this.state.input.enabled) {
+      this.input.close();
+      return;
+    }
+    this.input.open(this.state.input.port);
+  }
+
+  private resetInputStats(): void {
+    this.inputPackets = 0;
+    this.inputLastAt = 0;
+    this.inputLastSource = null;
+  }
+
+  /** True when a received packet came from our own Art-Net output socket. */
+  private isOwnOutput(rinfo: { address: string; port: number }): boolean {
+    if (!this.output.boundPort || rinfo.port !== this.output.boundPort) return false;
+    if (rinfo.address.startsWith("127.")) return true;
+    return localIpv4Addresses().includes(rinfo.address);
+  }
+
+  private setInput(body: Record<string, unknown>): DmxActionResult {
+    if (this.recording) return { ok: false, error: "Stop the recording before you change Art-Net input." };
+    const next = { ...this.state.input };
+    if ("enabled" in body) next.enabled = body.enabled === true;
+    if ("port" in body) {
+      const port = validPort(body.port);
+      if (port === null) return { ok: false, error: "Choose an Art-Net input port from 1 to 65535." };
+      next.port = port;
+    }
+    if ("universe" in body) {
+      const universe = Number(body.universe);
+      if (!Number.isInteger(universe) || universe < 0 || universe > 15) {
+        return { ok: false, error: "Universe must be from 1 to 16." };
+      }
+      next.universe = universe;
+    }
+    const changed = next.enabled !== this.state.input.enabled || next.port !== this.state.input.port || next.universe !== this.state.input.universe;
+    this.state.input = next;
+    if (changed) {
+      this.resetInputStats();
+      this.syncInputSocket();
+    }
+    this.commit();
+    this.emitStatus(this.now(), true);
+    return { ok: true };
+  }
+
+  /** Feeds one ArtDmx packet into the recorder. The UDP listener calls this; tests call it directly. */
+  ingestArtNet(
+    universe: number,
+    data: Uint8Array,
+    now = this.now(),
+    rinfo?: { address?: string; port?: number },
+  ): void {
+    if (rinfo?.address !== undefined && rinfo.port !== undefined && this.isOwnOutput({ address: rinfo.address, port: rinfo.port })) {
+      return;
+    }
+    if (universe !== this.state.input.universe) return;
+    this.inputPackets += 1;
+    this.inputLastAt = now;
+    if (rinfo?.address) this.inputLastSource = rinfo.address;
+    const recording = this.recording;
+    if (!recording || universe !== recording.universe) return;
+    const beat = this.clock.position(now) - recording.startBeat;
+    if (beat < 0 || beat >= recording.loopBeats) return;
+    recording.received += 1;
+    // The first packet defines the start of the loop, so its values sit at beat 0.
+    const offset = recording.firstSample ? 0 : beat;
+    recording.firstSample = false;
+    const count = Math.min(DMX_CHANNELS, data.length);
+    for (let channel = 0; channel < count; channel += 1) {
+      const value = data[channel];
+      if (value === recording.values[channel]) continue;
+      recording.values[channel] = value;
+      if (recording.points >= MAX_CLIP_POINTS) {
+        recording.capped = true;
+        continue;
+      }
+      let track = recording.tracks.get(channel);
+      if (!track) {
+        track = [];
+        if (offset > 0) {
+          track.push([0, 0]);
+          recording.points += 1;
+        }
+        recording.tracks.set(channel, track);
+      }
+      const beatOffset = Math.round(offset * 1000) / 1000;
+      const last = track[track.length - 1];
+      if (last && beatOffset <= last[0]) {
+        last[1] = value;
+      } else {
+        track.push([beatOffset, value]);
+        recording.points += 1;
+      }
+    }
+  }
+
+  private recordClip(body: Record<string, unknown>, now: number): DmxActionResult {
+    if (this.recording) return { ok: false, error: "A recording is already running." };
+    if (this.state.clips.length >= MAX_CLIPS) {
+      return { ok: false, error: `You can have up to ${MAX_CLIPS} recorded loops. Delete one first.` };
+    }
+    const bars = Number(body.bars);
+    if (!Number.isInteger(bars) || !CLIP_BARS_CHOICES.includes(bars)) {
+      return { ok: false, error: "Choose a loop length of 1, 2, 4, 8, or 16 bars." };
+    }
+    if (!this.clock.running || this.overrides.frozen) {
+      return { ok: false, error: "Start the clock before you record a loop." };
+    }
+    const name = cleanName(body.name, 28) || `Loop ${this.state.clips.length + 1}`;
+    let configChanged = false;
+    if (!this.state.input.enabled) {
+      // Recording turns the listener on, so one press is enough.
+      this.state.input = { ...this.state.input, enabled: true };
+      configChanged = true;
+    }
+    this.syncInputSocket();
+    const beatsPerBar = this.state.beatsPerBar;
+    const loopBeats = bars * beatsPerBar;
+    this.recording = {
+      startBeat: this.clock.position(now),
+      bars,
+      beatsPerBar,
+      loopBeats,
+      universe: this.state.input.universe,
+      name,
+      values: new Uint8Array(DMX_CHANNELS),
+      tracks: new Map(),
+      points: 0,
+      received: 0,
+      firstSample: true,
+      capped: false,
+    };
+    this.recordNote = null;
+    if (configChanged) this.commit();
+    else this.emitConfig();
+    this.emitStatus(now, true);
+    return { ok: true, loopBeats };
+  }
+
+  private cancelRecord(now: number): DmxActionResult {
+    if (!this.recording) return { ok: true };
+    this.finishRecording(now, true);
+    return { ok: true };
+  }
+
+  /** Saves the running recording as a loop, or reports why it could not be saved. */
+  private finishRecording(now: number, cancelled: boolean): void {
+    const recording = this.recording;
+    if (!recording) return;
+    this.recording = null;
+    if (cancelled) {
+      this.recordNote = { kind: "info", text: "Recording cancelled.", at: now };
+      this.emitStatus(now, true);
+      return;
+    }
+    if (recording.received === 0 || recording.tracks.size === 0) {
+      const text =
+        recording.received === 0
+          ? `No Art-Net packets arrived on universe ${recording.universe + 1} (UDP ${this.state.input.port}). Check that MadMapper sends Art-Net to this computer.`
+          : "The loop was empty: every channel stayed at zero.";
+      this.recordNote = { kind: "error", text, at: now };
+      this.emitStatus(now, true);
+      return;
+    }
+    const tracks: ClipTrack[] = [...recording.tracks.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([channel, points]) => ({ channel: channel + 1, points }));
+    const clip: DmxClip = {
+      id: dmxId("c"),
+      name: recording.name,
+      bars: recording.bars,
+      beatsPerBar: recording.beatsPerBar,
+      universe: recording.universe,
+      tracks,
+    };
+    this.state.clips = [...this.state.clips, clip];
+    let text = `Loop "${clip.name}" saved · ${clip.bars} bar${clip.bars === 1 ? "" : "s"} · ${tracks.length} channel${tracks.length === 1 ? "" : "s"}.`;
+    if (recording.capped) text += " The loop was full, so some late changes were skipped.";
+    this.recordNote = { kind: "ok", text, at: now };
+    this.commit();
+    this.emitStatus(now, true);
+  }
+
+  private playClip(body: Record<string, unknown>, now: number): DmxActionResult {
+    const clipId = typeof body.clipId === "string" ? body.clipId : "";
+    const clip = this.state.clips.find((item) => item.id === clipId);
+    if (!clip) return { ok: false, error: "That loop does not exist." };
+    const beatPosition = this.clock.position(now);
+    const beatsPerBar = this.state.beatsPerBar;
+    let startBeat = beatPosition;
+    let queued = false;
+    if (this.clock.running && !this.overrides.frozen) {
+      const remainder = beatPosition % beatsPerBar;
+      const atBarStart = remainder < 0.02 || beatsPerBar - remainder < 0.02;
+      if (!atBarStart) {
+        startBeat = nextQuantizedBeat(beatPosition, "bar", beatsPerBar) ?? beatPosition;
+        queued = true;
+      }
+    }
+    this.clipPlayback = { clipId, startBeat };
+    this.render(now, true);
+    this.emitStatus(now, true);
+    return { ok: true, queued };
+  }
+
+  private stopClip(now: number): DmxActionResult {
+    if (!this.clipPlayback) return { ok: true };
+    this.clipPlayback = null;
+    this.render(now, true);
+    this.emitStatus(now, true);
+    return { ok: true };
+  }
+
+  private renameClip(body: Record<string, unknown>): DmxActionResult {
+    const clipId = typeof body.clipId === "string" ? body.clipId : "";
+    const clip = this.state.clips.find((item) => item.id === clipId);
+    if (!clip) return { ok: false, error: "That loop does not exist." };
+    const name = cleanName(body.name, 28);
+    if (!name) return { ok: false, error: "Give the loop a name." };
+    clip.name = name;
+    this.commit();
+    return { ok: true };
+  }
+
+  private removeClip(body: Record<string, unknown>, now: number): DmxActionResult {
+    const clipId = typeof body.clipId === "string" ? body.clipId : "";
+    if (!this.state.clips.some((clip) => clip.id === clipId)) {
+      return { ok: false, error: "That loop does not exist." };
+    }
+    this.state.clips = this.state.clips.filter((clip) => clip.id !== clipId);
+    if (this.clipPlayback?.clipId === clipId) this.clipPlayback = null;
+    this.commit();
+    this.render(now, true);
+    this.emitStatus(now, true);
     return { ok: true };
   }
 
