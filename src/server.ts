@@ -140,10 +140,11 @@ let config = loadConfig();
 
 // Choosing MadMapper brings up a compact layout: 16 cue pads and 4 knobs.
 // Replace the old 36-pad Show Sequencer layout if it is still stored.
+const MADMAPPER_TEMPLATE_CONTROLS = 20;
 function ensureMadMapperDeck(): void {
   if (config.target !== "madmapper") return;
   const hasOldLayout = config.decks.some(
-    (deck) => deck.template === "madmapper" && deck.controls.length > 16,
+    (deck) => deck.template === "madmapper" && deck.controls.length > MADMAPPER_TEMPLATE_CONTROLS,
   );
   const kept = hasOldLayout
     ? config.decks.filter((deck) => deck.template !== "madmapper")

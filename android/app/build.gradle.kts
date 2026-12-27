@@ -10,8 +10,8 @@ android {
         applicationId = "com.voidctrl.remote"
         minSdk = 24
         targetSdk = 34
-        versionCode = 13
-        versionName = "1.6.4"
+        versionCode = 21
+        versionName = "1.6.12"
     }
 
     buildTypes {
