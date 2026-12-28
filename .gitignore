@@ -17,6 +17,8 @@ android/build/
 android/.gradle/
 local.properties
 
-# Signing keys
+# Signing keys. The Android app key is in the repo so every APK has the same
+# signature and can update the installed app.
 *.keystore
 *.jks
+!android/voidctrl.keystore

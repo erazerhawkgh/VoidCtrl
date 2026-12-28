@@ -199,7 +199,10 @@ bun run check          # type check + tests
 bun run icons          # rebuild PNG icons from the SVG sources
 bun run build:desktop  # build dist\VoidCTRL.exe and copy public assets
 bun run build:win      # build a Windows dist\VoidCTRL.exe from Linux or macOS
+bun run build:android  # rebuild public/VoidCTRL-Android.apk (needs JDK 17 and Android SDK 34)
 ```
+
+The Android app bundles the web files from `public/` as `assets/www/`. The signing key is `android/voidctrl.keystore` (alias and password `voidctrl`), kept in the repo so each new APK has the same signature and can update the installed app. After `public/VoidCTRL-Android.apk` changes, run `bun run build:win` and copy the new exe to `public/VoidCTRL.exe`, because the exe embeds the APK.
 
 A Windows build made on Linux or macOS opens without a console window. The app icon is added only when the build runs on Windows.
 

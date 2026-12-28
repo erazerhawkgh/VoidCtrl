@@ -10,14 +10,23 @@ android {
         applicationId = "com.voidctrl.remote"
         minSdk = 24
         targetSdk = 34
-        versionCode = 21
-        versionName = "1.6.12"
+        versionCode = 22
+        versionName = "1.7.0"
+    }
+
+    signingConfigs {
+        create("release") {
+            storeFile = rootProject.file("voidctrl.keystore")
+            storePassword = "voidctrl"
+            keyAlias = "voidctrl"
+            keyPassword = "voidctrl"
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 
