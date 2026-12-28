@@ -18,6 +18,11 @@
   // Standalone mode runs inside the Android app from local assets. The phone
   // sends OSC directly to the target software, with no desktop app needed.
   const STANDALONE = new URLSearchParams(location.search).get("standalone") === "1";
+  // Standalone mode has no desktop server, so downloads come from the GitHub repo.
+  const GITHUB_DOWNLOAD_BASE = "https://github.com/erazerhawkgh/VoidCtrl/raw/main/public/";
+  function downloadUrl(file) {
+    return STANDALONE ? GITHUB_DOWNLOAD_BASE + file : "/" + file;
+  }
   const STORAGE_STANDALONE = "voidctrl.standalone.v1";
   const STORAGE_LOCK = "voidctrl.locked.v1";
   const DEFAULT_OSC_PORTS = { resolume: 7000, madmapper: 8010, other: 8010 };
@@ -2626,15 +2631,15 @@
       html += `<div class="setup-row"><span class="setup-label">Target software</span><strong>${escapeHtml(targetLabel)}</strong></div>`;
       html += `<div class="setup-row"><span class="setup-label">Output</span><span>${outputLine}</span></div>`;
       html += `<p class="setup-tip">${escapeHtml(targetHintText(target, protocol))}</p>`;
-      html += '<p class="setup-tip"><a href="/VoidCTRL-Android.apk" download>Download Android app (APK)</a></p>';
-      html += '<p class="setup-tip"><a href="/VoidCTRL.exe" download>Download Windows app (EXE)</a></p>';
+      html += `<p class="setup-tip"><a href="${downloadUrl("VoidCTRL-Android.apk")}" download>Download Android app (APK)</a></p>`;
+      html += `<p class="setup-tip"><a href="${downloadUrl("VoidCTRL.exe")}" download>Download Windows app (EXE)</a></p>`;
       html += '<p class="setup-tip">Keep VoidCTRL open on the desktop. To change layouts, pad notes, or faders, use the desktop app.</p>';
     } else {
       html += `<div class="setup-row"><span class="setup-label">Target software</span><strong>${escapeHtml(targetLabel)}</strong></div>`;
       html += `<div class="setup-row"><span class="setup-label">Output</span><span>${outputLine}</span></div>`;
       html += `<p class="setup-tip">${escapeHtml(targetHintText(target, protocol))}</p>`;
-      html += '<p class="setup-tip"><a href="/VoidCTRL-Android.apk" download>Download Android app (APK)</a></p>';
-      html += '<p class="setup-tip"><a href="/VoidCTRL.exe" download>Download Windows app (EXE)</a></p>';
+      html += `<p class="setup-tip"><a href="${downloadUrl("VoidCTRL-Android.apk")}" download>Download Android app (APK)</a></p>`;
+      html += `<p class="setup-tip"><a href="${downloadUrl("VoidCTRL.exe")}" download>Download Windows app (EXE)</a></p>`;
       html += `<p class="setup-tip">Widen this window, or open <strong>${escapeHtml(location.host)}</strong> on a larger screen, to change layouts and show the phone QR code.</p>`;
     }
     body.innerHTML = html;
