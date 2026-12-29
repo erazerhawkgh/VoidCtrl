@@ -71,6 +71,7 @@ public class MainActivity extends Activity {
     private DatagramSocket oscSocket;
     private WebView webView;
     private LinearLayout setup;
+    private ScrollView setupScroller;
     private EditText addressInput;
     private TextView statusText;
     private Button findButton;
@@ -97,13 +98,14 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT));
 
         setup = buildSetup();
-        ScrollView scroller = new ScrollView(this);
-        scroller.setBackgroundColor(BG);
-        scroller.setFillViewport(true);
-        scroller.addView(setup, new ScrollView.LayoutParams(
+        setupScroller = new ScrollView(this);
+        setupScroller.setBackgroundColor(BG);
+        setupScroller.setFillViewport(true);
+        setupScroller.addView(setup, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
-        root.addView(scroller, new FrameLayout.LayoutParams(
+        // This view sits on top of the WebView, so it must be hidden when the WebView shows.
+        root.addView(setupScroller, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -556,6 +558,7 @@ public class MainActivity extends Activity {
         statusText.setVisibility(View.GONE);
         addressInput.clearFocus();
         setup.setVisibility(View.GONE);
+        setupScroller.setVisibility(View.GONE);
         webView.setVisibility(View.VISIBLE);
         webView.loadUrl(url);
     }
@@ -568,6 +571,7 @@ public class MainActivity extends Activity {
         statusText.setVisibility(View.GONE);
         addressInput.clearFocus();
         setup.setVisibility(View.GONE);
+        setupScroller.setVisibility(View.GONE);
         webView.setVisibility(View.VISIBLE);
         String current = webView.getUrl();
         if (current == null || !current.startsWith("http://voidctrl.local/")) {
@@ -588,6 +592,7 @@ public class MainActivity extends Activity {
     private void showChooser(String message) {
         cancelDiscovery();
         if (webView != null) webView.setVisibility(View.GONE);
+        if (setupScroller != null) setupScroller.setVisibility(View.VISIBLE);
         setup.setVisibility(View.VISIBLE);
         if (message != null && !message.isEmpty()) showStatus(message);
         else if (statusText != null) statusText.setVisibility(View.GONE);
