@@ -112,6 +112,10 @@
   let lastPlacementActionAt = 0;
   let longPress = null;
   let suppressClickUntil = 0;
+  let keepLongPressMenu = false;
+  let touchLongPressAt = 0;
+  let suppressMenuClickUntil = 0;
+  let lastTouchPointerAt = 0;
   let lastTouched = null;
   let destDraft = null;
   let settingsTab = "connection";
@@ -5305,18 +5309,23 @@
     );
   }
 
-  function openContextMenu(x, y, html, target) {
+  function openContextMenu(x, y, html, target, options) {
     const menu = $("#context-menu");
     if (!menu) return;
     contextTarget = target;
     menu.innerHTML = html;
     menu.hidden = false;
+    if (options?.fromLongPress) {
+      keepLongPressMenu = true;
+      if (options.touch) touchLongPressAt = performance.now();
+    }
     const rect = menu.getBoundingClientRect();
     const edge = 8;
     const left = Math.max(edge, Math.min(x, window.innerWidth - rect.width - edge));
     const top = Math.max(edge, Math.min(y, window.innerHeight - rect.height - edge));
     menu.style.left = `${left}px`;
     menu.style.top = `${top}px`;
+    if (options?.skipFocus) return;
     const first = $(".context-menu-item:not([disabled]), .context-menu-select", menu);
     if (first) first.focus({ preventScroll: true });
   }
@@ -5327,6 +5336,18 @@
     menu.hidden = true;
     menu.innerHTML = "";
     contextTarget = null;
+    keepLongPressMenu = false;
+  }
+
+  // A touch long press makes the phone fire blur, scroll or resize events while the
+  // gesture settles. Ignore them for a short time so the edit menu stays open.
+  function inTouchLongPressWindow() {
+    return touchLongPressAt > 0 && performance.now() - touchLongPressAt < 1200;
+  }
+
+  function closeContextMenuOnViewChange() {
+    if (inTouchLongPressWindow()) return;
+    closeContextMenu();
   }
 
   function contextHeader(title, sub) {
@@ -5337,7 +5358,7 @@
     <div class="context-menu-sep"></div>`;
   }
 
-  function showControlMenu(deckId, controlId, x, y) {
+  function showControlMenu(deckId, controlId, x, y, options) {
     if (layoutLocked) {
       toast("Layout is locked. Unlock it to edit controls.", "error", "locked-edit");
       return;
@@ -5394,10 +5415,10 @@
       ${colourRow}
       <div class="context-menu-sep"></div>
       <button type="button" class="context-menu-item is-danger" role="menuitem" data-menu-action="delete-control"${canDelete ? "" : ' disabled title="A layout needs at least one control."'}>Delete</button>`;
-    openContextMenu(x, y, html, { type: "control", deckId, controlId });
+    openContextMenu(x, y, html, { type: "control", deckId, controlId }, options);
   }
 
-  function showDeckMenu(deckId, x, y) {
+  function showDeckMenu(deckId, x, y, options) {
     const deck = findDeck(deckId);
     if (!deck) return;
     const counts = deckCounts(deck);
@@ -5406,7 +5427,7 @@
       <button type="button" class="context-menu-item" role="menuitem" data-menu-action="rename-deck">Rename layout…</button>
       <div class="context-menu-sep"></div>
       <button type="button" class="context-menu-item is-danger" role="menuitem" data-menu-action="delete-deck"${canDelete ? "" : ' disabled title="Keep at least one layout."'}>Delete layout</button>`;
-    openContextMenu(x, y, html, { type: "deck", deckId });
+    openContextMenu(x, y, html, { type: "deck", deckId }, options);
   }
 
   function handlePageContextMenu(event) {
@@ -5414,9 +5435,24 @@
     if (target instanceof Element && target.closest("input, textarea, select, [contenteditable='true']")) {
       return;
     }
+    const menu = $("#context-menu");
+    if (menu && target instanceof Node && menu.contains(target)) {
+      event.preventDefault();
+      return;
+    }
+    // On a phone the browser sends its own context menu event during the same long
+    // press that opens our edit menu. Keep the open menu in that case.
+    if (keepLongPressMenu) {
+      keepLongPressMenu = false;
+      event.preventDefault();
+      return;
+    }
     event.preventDefault();
     closeContextMenu();
     if (!state || !(target instanceof Element)) return;
+    const touch = Boolean(event.sourceCapabilities?.firesTouchEvents) || performance.now() - lastTouchPointerAt < 1000;
+    if (touch) touchLongPressAt = performance.now();
+    const options = { skipFocus: touch };
     if (layoutLocked) {
       if (target.closest(".pad, .fader, .knob, .xy, .toggle, .color-control, .deck-tab[data-deck-id]")) {
         toast("Layout is locked. Unlock it to edit controls.", "error", "locked-edit");
@@ -5427,12 +5463,12 @@
     if (controlEl) {
       const controlId = controlEl.dataset.controlId || controlEl.dataset.padId || controlEl.dataset.faderId;
       if (controlEl.dataset.deckId && controlId) {
-        showControlMenu(controlEl.dataset.deckId, controlId, event.clientX, event.clientY);
+        showControlMenu(controlEl.dataset.deckId, controlId, event.clientX, event.clientY, options);
       }
       return;
     }
     const tab = target.closest(".deck-tab[data-deck-id]");
-    if (tab) showDeckMenu(tab.dataset.deckId, event.clientX, event.clientY);
+    if (tab) showDeckMenu(tab.dataset.deckId, event.clientX, event.clientY, options);
   }
 
   async function deleteControlQuick(deckId, controlId) {
@@ -5771,6 +5807,7 @@
     const press = {
       timer: null,
       pointerId: event.pointerId,
+      pointerType: event.pointerType || "mouse",
       x: event.clientX,
       y: event.clientY,
       ref,
@@ -5788,7 +5825,12 @@
           // Ignore vibration errors.
         }
       }
-      showControlMenu(ref.deckId, ref.controlId, press.x + 6, press.y + 6);
+      const touch = press.pointerType !== "mouse";
+      showControlMenu(ref.deckId, ref.controlId, press.x + 6, press.y + 6, {
+        fromLongPress: true,
+        touch,
+        skipFocus: touch,
+      });
     }, 480);
     longPress = press;
   }
@@ -5803,7 +5845,11 @@
     if (event && event.pointerId !== undefined && event.pointerId !== longPress.pointerId) return;
     const fired = longPress.fired;
     cancelLongPress();
-    if (fired) suppressClickUntil = performance.now() + 450;
+    if (fired) {
+      suppressClickUntil = performance.now() + 450;
+      // Ignore a click that the phone may send when the held finger lifts.
+      suppressMenuClickUntil = performance.now() + 120;
+    }
   }
 
   const ARRANGE_TILE_SELECTOR = ".pad, .fader, .knob, .xy, .toggle, .color-control";
@@ -6394,6 +6440,11 @@
   }
 
   function handleContextMenuClick(event) {
+    if (performance.now() < suppressMenuClickUntil) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     const actionBtn = event.target.closest("[data-menu-action]");
     if (!actionBtn || actionBtn.disabled) return;
     const action = actionBtn.dataset.menuAction;
@@ -6788,6 +6839,13 @@
     });
 
     window.addEventListener("keydown", handleGlobalKeyDown);
+    window.addEventListener(
+      "pointerdown",
+      (event) => {
+        if (event.pointerType === "touch") lastTouchPointerAt = performance.now();
+      },
+      true,
+    );
     document.addEventListener("contextmenu", handlePageContextMenu);
     const contextMenu = $("#context-menu");
     if (contextMenu) {
@@ -6799,10 +6857,12 @@
       const menu = $("#context-menu");
       if (!menu || menu.hidden) return;
       if (event.target instanceof Node && menu.contains(event.target)) return;
+      // Ignore a mouse-style pointerdown that the phone sends for the same long press.
+      if (event.pointerType === "mouse" && inTouchLongPressWindow()) return;
       closeContextMenu();
     });
-    window.addEventListener("blur", closeContextMenu);
-    window.addEventListener("resize", closeContextMenu);
+    window.addEventListener("blur", closeContextMenuOnViewChange);
+    window.addEventListener("resize", closeContextMenuOnViewChange);
     window.addEventListener("resize", () => {
       if (state) decorateStageControls();
     });
@@ -6816,7 +6876,7 @@
         if (state) decorateStageControls();
       });
     }
-    window.addEventListener("scroll", closeContextMenu, true);
+    window.addEventListener("scroll", closeContextMenuOnViewChange, true);
     window.addEventListener("keydown", (event) => {
       if (event.key === "Escape") closeContextMenu();
     });
