@@ -14,6 +14,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
+import android.webkit.DownloadListener;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -269,6 +270,13 @@ public class MainActivity extends Activity {
         settings.setAllowContentAccess(false);
         webView.addJavascriptInterface(new NativeBridge(), "VoidCTRLNative");
         webView.setWebChromeClient(new WebChromeClient());
+        // The WebView cannot show an APK or EXE file, so hand every download to the browser.
+        webView.setDownloadListener(new DownloadListener() {
+            @Override
+            public void onDownloadStart(String url, String userAgent, String contentDisposition, String mimetype, long contentLength) {
+                openExternally(Uri.parse(url));
+            }
+        });
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageFinished(WebView view, String url) {
@@ -286,6 +294,9 @@ public class MainActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri target = request.getUrl();
+                if (isDownloadFile(target)) {
+                    if (openExternally(target)) return true;
+                }
                 String targetHost = target.getHost();
                 String current = webView.getUrl();
                 String currentHost = current != null ? Uri.parse(current).getHost() : null;
@@ -309,6 +320,25 @@ public class MainActivity extends Activity {
                 return null;
             }
         });
+    }
+
+    /** True for the APK and EXE download links; the WebView would show a black page for them. */
+    private static boolean isDownloadFile(Uri uri) {
+        if (uri == null) return false;
+        String path = uri.getPath();
+        if (path == null) return false;
+        String lower = path.toLowerCase();
+        return lower.endsWith(".apk") || lower.endsWith(".exe");
+    }
+
+    /** Opens a link in the phone browser. Returns false when no browser can open it. */
+    private boolean openExternally(Uri uri) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, uri));
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private WebResourceResponse serveAsset(String path) {
