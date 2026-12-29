@@ -16,8 +16,42 @@
     <meta name="apple-mobile-web-app-title" content="VoidCTRL" />
     <link rel="preload" href="/fonts/space-grotesk-latin.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="/styles.css" />
+    <script>
+      // Show script errors on screen, so a blank page tells us what failed.
+      // Written in plain ES5 so that it also runs on an old Android WebView.
+      (function () {
+        var shown = [];
+        function render() {
+          var box = document.getElementById("fatal-error");
+          if (!box || !shown.length) return;
+          box.hidden = false;
+          box.textContent = "VoidCtrl hit an error:\n" + shown.join("\n\n");
+          try {
+            if (window.VoidCTRLNative && window.VoidCTRLNative.reportError) {
+              window.VoidCTRLNative.reportError(shown[shown.length - 1]);
+            }
+          } catch (e) {}
+        }
+        function report(message) {
+          var text = String(message || "Unknown error");
+          if (shown.indexOf(text) === -1) shown.push(text);
+          render();
+        }
+        window.addEventListener("error", function (event) {
+          var msg = (event && event.error && event.error.stack) || (event && event.message) || "Script error";
+          if (event && event.filename) msg += "\n" + event.filename + ":" + event.lineno + ":" + event.colno;
+          report(msg);
+        });
+        window.addEventListener("unhandledrejection", function (event) {
+          var reason = event && event.reason;
+          report("Unhandled error: " + ((reason && reason.stack) || reason));
+        });
+        document.addEventListener("DOMContentLoaded", render);
+      })();
+    </script>
   </head>
   <body>
+    <pre id="fatal-error" class="fatal-error" hidden></pre>
     <div id="boot" class="boot" aria-live="polite">
       <img class="boot-logo" src="/icons/voidctrl-logo.webp" alt="" />
       <p>Starting VoidCTRL…</p>

@@ -294,6 +294,14 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse errorResponse) {
+                if (request.isForMainFrame() && setup.getVisibility() != View.VISIBLE) {
+                    showChooser("Page load failed (HTTP " + errorResponse.getStatusCode() + ") for "
+                            + request.getUrl().getPath() + ". Send this text to the developer.");
+                }
+            }
+
+            @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri target = request.getUrl();
                 if (isDownloadFile(target)) {
@@ -632,6 +640,13 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void openChooser() {
             runOnUiThread(() -> showChooser(""));
+        }
+
+        /** Called by the web page when a script error stops the app from starting. */
+        @JavascriptInterface
+        public void reportError(String message) {
+            String text = message == null ? "Unknown error" : message;
+            runOnUiThread(() -> showChooser("App error: " + text));
         }
     }
 

@@ -167,6 +167,27 @@ a:focus-visible,
 /* Boot and pairing gate                                                     */
 /* ------------------------------------------------------------------------- */
 
+.fatal-error {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  right: 8px;
+  z-index: 10000;
+  max-height: 70vh;
+  overflow: auto;
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--danger);
+  border-radius: 12px;
+  background: #1a0805;
+  color: #ffd9d0;
+  font: 12px/1.45 var(--font-mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
 .boot {
   min-height: 100dvh;
   display: flex;
