@@ -666,6 +666,7 @@
           control.accent = raw.accent.trim().toLowerCase();
         }
         if (raw.pinned === true) control.pinned = true;
+        if (raw.locked === true && (type === "fader" || type === "knob")) control.locked = true;
         controls.push(control);
       }
 
@@ -950,6 +951,9 @@
         status: 400,
         error: `That control is a ${CONTROL_TYPE_WORDS[control.type]?.one || "control"}.`,
       };
+    }
+    if (control.locked) {
+      return { ok: false, status: 409, error: `"${control.label}" is locked. Unlock it to change the value.` };
     }
     const value = Number(rawValue);
     if (!Number.isInteger(value) || value < 0 || value > 127) {
@@ -1737,7 +1741,7 @@
       })
       .join("");
 
-    if (isLocal && !layoutLocked) {
+    if (!layoutLocked) {
       html += `<button type="button" class="deck-tab deck-tab-add" id="new-layout-btn">
         <span class="deck-tab-plus" aria-hidden="true">+</span>
         <span class="deck-tab-name">New layout</span>
@@ -1782,16 +1786,22 @@
     const value = clamp(Math.round(Number(control.value) || 0), 0, 127);
     const percent = (value / 127) * 100;
     const shown = Math.round(percent);
+    const locked = control.locked === true;
     const isOsc = protocol === "osc";
     const oscNumber = index + 1;
     const meta = isOsc
       ? `${isKnob ? "KNOB" : "FADER"} ${String(oscNumber).padStart(2, "0")} · FLOAT`
       : `CC ${String(control.midi).padStart(2, "0")} · CH ${String(channel).padStart(2, "0")}`;
     const aria = isOsc
-      ? `${escapeHtml(control.label)}. ${isKnob ? "Knob" : "Slider"} ${oscNumber}.`
-      : `${escapeHtml(control.label)}. MIDI CC ${control.midi}.`;
-    return `<div class="${isKnob ? "knob" : "fader"}" data-fader-id="${escapeHtml(control.id)}" data-control-id="${escapeHtml(control.id)}" data-deck-id="${escapeHtml(deckId)}" data-value="${value}" data-size="${size}"${accentFillAttr(control)} style="--accent:${controlAccent(control, faderAccent(index))};${accentFillStyle(control)}--pos:${percent}%;--angle:${Math.round(percent * 2.7 - 135)}deg;--sweep:${percent * 2.7}deg;${sizeStyle(control)}" role="slider" tabindex="${offline ? "-1" : "0"}" aria-label="${aria}" aria-orientation="vertical" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${shown}" aria-valuetext="${shown} percent" aria-disabled="${offline}">
+      ? `${escapeHtml(control.label)}. ${isKnob ? "Knob" : "Slider"} ${oscNumber}.${locked ? " Locked." : ""}`
+      : `${escapeHtml(control.label)}. MIDI CC ${control.midi}.${locked ? " Locked." : ""}`;
+    return `<div class="${isKnob ? "knob" : "fader"}${locked ? " is-locked" : ""}" data-fader-id="${escapeHtml(control.id)}" data-control-id="${escapeHtml(control.id)}" data-deck-id="${escapeHtml(deckId)}" data-value="${value}" data-size="${size}"${accentFillAttr(control)} style="--accent:${controlAccent(control, faderAccent(index))};${accentFillStyle(control)}--pos:${percent}%;--angle:${Math.round(percent * 2.7 - 135)}deg;--sweep:${percent * 2.7}deg;${sizeStyle(control)}" role="slider" tabindex="${offline ? "-1" : "0"}" aria-label="${aria}" aria-orientation="vertical" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${shown}" aria-valuetext="${shown} percent" aria-disabled="${offline}">
       <div class="fader-readout mono"><span class="fader-value">${String(shown).padStart(3, "0")}</span><span class="fader-max">%</span></div>
+      ${
+        locked
+          ? `<button type="button" class="fader-lock" data-fader-lock="${escapeHtml(control.id)}" data-deck-id="${escapeHtml(deckId)}" aria-label="Unlock ${escapeHtml(control.label)}" title="Locked at its value. Tap to unlock."><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></svg></button>`
+          : ""
+      }
       ${
         isKnob
           ? `<div class="knob-hit" data-fader-hit>
@@ -2320,7 +2330,7 @@
   function renderStageTools() {
     const btn = $("#arrange-btn");
     if (!btn) return;
-    const show = Boolean(state) && isLocal && !layoutLocked;
+    const show = Boolean(state) && !layoutLocked;
     btn.hidden = !show;
     btn.classList.toggle("is-active", arrangeMode && !layoutLocked);
     btn.setAttribute("aria-pressed", String(arrangeMode && !layoutLocked));
@@ -2905,6 +2915,11 @@
       return;
     }
     if (arrangeMode && event.target.closest("#stage-controls")) return;
+    const lockBtn = event.target.closest("[data-fader-lock]");
+    if (lockBtn) {
+      void toggleControlLock(lockBtn.dataset.deckId, lockBtn.dataset.faderLock);
+      return;
+    }
     const sceneBtn = event.target.closest(".scene-btn");
     if (sceneBtn) {
       flashScene(sceneBtn, sceneBtn.dataset.sceneId);
@@ -3010,6 +3025,11 @@
     if (!hit) return;
     const fader = hit.closest(".fader, .knob");
     if (!fader) return;
+    if (fader.classList.contains("is-locked")) {
+      const name = $(".fader-name", fader)?.textContent?.trim() || "This slider";
+      toast(`"${name}" is locked. Unlock it to change the value.`, "error", "fader-locked");
+      return;
+    }
     if (!canMoveFaders()) return;
 
     event.preventDefault();
@@ -3552,6 +3572,10 @@
     const keys = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End"];
     if (!keys.includes(event.key)) return;
     event.preventDefault();
+    if (fader.classList.contains("is-locked")) {
+      toast("This slider is locked. Unlock it to change the value.", "error", "fader-locked");
+      return;
+    }
     if (!canMoveFaders()) return;
 
     const current = clamp(Number(fader.dataset.value) || 0, 0, 127);
@@ -3606,7 +3630,7 @@
   }
 
   function openLayoutDialog() {
-    if (!isLocal || !state) return;
+    if (!state) return;
     $("#layout-name").value = "";
     const errorEl = $("#layout-error");
     errorEl.hidden = true;
@@ -3618,7 +3642,7 @@
   }
 
   async function createLayoutFromTemplate(templateId) {
-    if (layoutBusy || !isLocal) return;
+    if (layoutBusy) return;
     layoutBusy = true;
     const errorEl = $("#layout-error");
     errorEl.hidden = true;
@@ -3674,7 +3698,7 @@
   }
 
   function openEditDialog(options = {}) {
-    if (!isLocal || !state) return;
+    if (!state) return;
     const deck = options.deckId ? findDeck(options.deckId) : currentDeck();
     if (!deck) return;
     if (deck.id !== currentDeckId) selectDeck(deck.id);
@@ -4289,7 +4313,7 @@
   }
 
   function openScenesDialog() {
-    if (!isLocal || !state) return;
+    if (!state) return;
     sceneDraft = (state.scenes || []).map((scene) => ({
       id: scene.id,
       name: scene.name,
@@ -4810,7 +4834,7 @@
 
   function settingsGeneralHtml() {
     let html = "";
-    if (isLocal) {
+    {
       html += `<div class="settings-block">
         <h3>Show</h3>
         <div class="settings-row">
@@ -5199,6 +5223,10 @@
     const sizeOptions = SIZE_KEYS.map(
       (key) => `<option value="${key}"${key === size ? " selected" : ""}>${SIZE_LABELS[key]}</option>`,
     ).join("");
+    const lockRow =
+      control.type === "fader" || control.type === "knob"
+        ? `<button type="button" class="context-menu-item" role="menuitem" data-menu-action="toggle-lock">${control.locked ? "Unlock slider" : "Lock slider"}</button>`
+        : "";
     const colourRow =
       control.type === "color"
         ? ""
@@ -5215,6 +5243,7 @@
       <button type="button" class="context-menu-item" role="menuitem" data-menu-action="paste-osc">Paste OSC address</button>
       <button type="button" class="context-menu-item" role="menuitem" data-menu-action="edit-osc">OSC messages &amp; macros…</button>
       <button type="button" class="context-menu-item" role="menuitem" data-menu-action="toggle-pin">${control.pinned ? "Unpin master" : "Pin as master"}</button>
+      ${lockRow}
       <div class="context-menu-row">
         <span class="context-menu-label">Size</span>
         <select class="context-menu-select" data-menu-action="size-select" aria-label="Size">${sizeOptions}</select>
@@ -5250,7 +5279,7 @@
     }
     event.preventDefault();
     closeContextMenu();
-    if (!state || !isLocal || !(target instanceof Element)) return;
+    if (!state || !(target instanceof Element)) return;
     if (layoutLocked) {
       if (target.closest(".pad, .fader, .knob, .xy, .toggle, .color-control, .deck-tab[data-deck-id]")) {
         toast("Layout is locked. Unlock it to edit controls.", "error", "locked-edit");
@@ -5270,7 +5299,7 @@
   }
 
   async function deleteControlQuick(deckId, controlId) {
-    if (!state || !isLocal) return;
+    if (!state) return;
     const decks = structuredClone(state.decks);
     const deck = decks.find((item) => item.id === deckId);
     const index = deck ? deck.controls.findIndex((item) => item.id === controlId) : -1;
@@ -5284,7 +5313,7 @@
   }
 
   async function duplicateControlQuick(deckId, controlId) {
-    if (!state || !isLocal) return;
+    if (!state) return;
     const decks = structuredClone(state.decks);
     const deck = decks.find((item) => item.id === deckId);
     const index = deck ? deck.controls.findIndex((item) => item.id === controlId) : -1;
@@ -5342,7 +5371,7 @@
   }
 
   async function setControlSizeQuick(deckId, controlId, size, custom) {
-    if (!state || !isLocal || !SIZE_KEYS.includes(size)) return;
+    if (!state || !SIZE_KEYS.includes(size)) return;
     const decks = structuredClone(state.decks);
     const deck = decks.find((item) => item.id === deckId);
     const control = deck?.controls.find((item) => item.id === controlId);
@@ -5375,7 +5404,7 @@
   }
 
   async function resetControlPositionQuick(deckId, controlId) {
-    if (!state || !isLocal) return;
+    if (!state) return;
     const decks = structuredClone(state.decks);
     const deck = decks.find((item) => item.id === deckId);
     const control = deck?.controls.find((item) => item.id === controlId);
@@ -5386,7 +5415,7 @@
   }
 
   async function swapControlQuick(drag, target) {
-    if (!state || !isLocal) return;
+    if (!state) return;
     const decks = structuredClone(state.decks);
     const deck = decks.find((item) => item.id === drag.ref.deckId);
     const original = deck?.controls.find((item) => item.id === drag.ref.controlId);
@@ -5412,7 +5441,7 @@
   }
 
   async function setControlPositionQuick(deckId, controlId, x, y) {
-    if (!state || !isLocal) return;
+    if (!state) return;
     const decks = structuredClone(state.decks);
     const deck = decks.find((item) => item.id === deckId);
     const control = deck?.controls.find((item) => item.id === controlId);
@@ -5426,7 +5455,7 @@
   }
 
   async function setControlAccentQuick(deckId, controlId, accent) {
-    if (!state || !isLocal) return;
+    if (!state) return;
     const decks = structuredClone(state.decks);
     const deck = decks.find((item) => item.id === deckId);
     const control = deck?.controls.find((item) => item.id === controlId);
@@ -5443,8 +5472,23 @@
     });
   }
 
+  async function toggleControlLock(deckId, controlId) {
+    if (!state || layoutLocked) return;
+    const decks = structuredClone(state.decks);
+    const deck = decks.find((item) => item.id === deckId);
+    const control = deck?.controls.find((item) => item.id === controlId);
+    if (!control || (control.type !== "fader" && control.type !== "knob")) return;
+    if (control.locked) delete control.locked;
+    else control.locked = true;
+    await commitDecks(decks, {
+      successMessage: control.locked
+        ? `"${control.label}" locked. Its value stays fixed until you unlock it.`
+        : `"${control.label}" unlocked.`,
+    });
+  }
+
   async function togglePinQuick(deckId, controlId) {
-    if (!state || !isLocal || layoutLocked) return;
+    if (!state || layoutLocked) return;
     const decks = structuredClone(state.decks);
     const deck = decks.find((item) => item.id === deckId);
     const control = deck?.controls.find((item) => item.id === controlId);
@@ -5479,7 +5523,7 @@
   }
 
   async function applyOscText(deckId, controlId, text) {
-    if (!state || !isLocal) return false;
+    if (!state) return false;
     if (layoutLocked) {
       toast("Layout is locked. Unlock it to edit controls.", "error", "locked-edit");
       return false;
@@ -5564,7 +5608,7 @@
   }
 
   function toggleArrangeMode() {
-    if (!isLocal || layoutLocked) return;
+    if (layoutLocked) return;
     arrangeMode = !arrangeMode;
     closeContextMenu();
     if (state) renderDeck();
@@ -5582,7 +5626,7 @@
   }
 
   function scheduleLongPress(event, el) {
-    if (!state || !isLocal || layoutLocked || arrangeMode) return;
+    if (!state || layoutLocked || arrangeMode) return;
     if (event.pointerType === "mouse" && event.button !== 0) return;
     const ref = controlRefFromElement(el);
     if (!ref) return;
@@ -6048,7 +6092,7 @@
   }
 
   function openDestDialog() {
-    if (!state || !isLocal) return;
+    if (!state) return;
     destDraft = structuredClone(state.destinations || []);
     renderDestDialog();
     const dialog = $("#dest-dialog");
@@ -6196,7 +6240,7 @@
   }
 
   async function deleteDeckQuick(deckId) {
-    if (!state || !isLocal) return;
+    if (!state) return;
     if (state.decks.length <= 1) {
       toast("Keep at least one layout.", "error");
       return;
@@ -6242,6 +6286,10 @@
       return;
     }
     closeContextMenu();
+    if (action === "toggle-lock") {
+      void toggleControlLock(target.deckId, target.controlId);
+      return;
+    }
     if (action === "paste-osc") {
       void pasteOscToControl(target.deckId, target.controlId);
       return;
@@ -6388,7 +6436,7 @@
     window.addEventListener("pointerup", handleLongPressEnd);
     window.addEventListener("pointercancel", handleLongPressEnd);
     document.addEventListener("paste", (event) => {
-      if (!state || !isLocal || layoutLocked || arrangeMode) return;
+      if (!state || layoutLocked || arrangeMode) return;
       if ($("dialog[open]")) return;
       const target = event.target;
       if (target instanceof Element && target.closest("input, textarea, select, [contenteditable='true']")) return;

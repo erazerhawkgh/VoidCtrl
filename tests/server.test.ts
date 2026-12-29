@@ -841,6 +841,57 @@ describe("VoidCTRL server", () => {
     }
   });
 
+  test("keeps a locked slider at its value and rejects changes until it is unlocked", async () => {
+    const before = await getState();
+    let decks = structuredClone(before.decks);
+    let deck = decks.find((item: any) => item.controls.some((control: any) => control.type === "fader"));
+    if (!deck) {
+      const created = await sendJson("/api/layouts", { template: "faders8", name: "Lock test" });
+      expect(created.status).toBe(200);
+      decks = structuredClone(created.body.state.decks);
+      deck = decks.find((item: any) => item.id === created.body.deckId);
+    }
+    const control = deck.controls.find((item: any) => item.type === "fader");
+    const startValue = control.value;
+    control.locked = true;
+    const locked = await sendJson("/api/config", { decks }, "PUT");
+    expect(locked.status).toBe(200);
+    const saved = locked.body.state.decks
+      .find((item: any) => item.id === deck.id)
+      .controls.find((item: any) => item.id === control.id);
+    expect(saved.locked).toBe(true);
+    expect(saved.value).toBe(startValue);
+
+    // A locked slider refuses a new value, whatever the output protocol is.
+    const blocked = await sendJson("/api/cc", {
+      deckId: deck.id,
+      controlId: control.id,
+      value: (startValue + 1) % 128,
+    });
+    expect(blocked.status).toBe(409);
+    expect(blocked.body.error).toContain("is locked");
+    const afterBlocked = await getState();
+    const unchanged = afterBlocked.decks
+      .find((item: any) => item.id === deck.id)
+      .controls.find((item: any) => item.id === control.id);
+    expect(unchanged.value).toBe(startValue);
+
+    // Unlocking makes the slider writable again.
+    delete saved.locked;
+    const unlocked = await sendJson("/api/config", { decks: locked.body.state.decks }, "PUT");
+    expect(unlocked.status).toBe(200);
+    const unlockedControl = unlocked.body.state.decks
+      .find((item: any) => item.id === deck.id)
+      .controls.find((item: any) => item.id === control.id);
+    expect(unlockedControl.locked).toBeUndefined();
+    const retry = await sendJson("/api/cc", {
+      deckId: deck.id,
+      controlId: control.id,
+      value: (startValue + 1) % 128,
+    });
+    expect(retry.body.error || "").not.toContain("is locked");
+  });
+
   test("has the DMX feature on by default", async () => {
     const state = await getState();
     expect(state.features.dmx).toBe(true);

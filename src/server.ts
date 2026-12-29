@@ -701,6 +701,9 @@ function setFader(deckId: string, controlId: string, rawValue: unknown): ActionR
   if (control.type !== "fader" && control.type !== "knob") {
     return { ok: false, status: 400, error: `That control is a ${controlKind(control)}.` };
   }
+  if (control.locked) {
+    return { ok: false, status: 409, error: `"${control.label}" is locked. Unlock it to change the value.` };
+  }
 
   const value = Number(rawValue);
   if (!Number.isInteger(value) || value < 0 || value > 127) {
@@ -1303,13 +1306,12 @@ async function handleApi(request: Request, url: URL, server: IpServer): Promise<
     return json({ ok: true, youAreLocal: true, state: buildState() });
   }
 
+  // Any paired device may edit layouts, like the pads and faders on the phone remote.
   if (route === "PUT /api/config") {
-    if (!auth.local) return json({ ok: false, error: "Layouts can only be changed on the desktop." }, 403);
     return handleConfigPut(request);
   }
 
   if (route === "POST /api/layouts") {
-    if (!auth.local) return json({ ok: false, error: "Layouts can only be added on the desktop." }, 403);
     return handleCreateLayout(request);
   }
 

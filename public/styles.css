@@ -1211,6 +1211,51 @@ a:focus-visible,
     inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 
+.fader.is-locked,
+.knob.is-locked {
+  border-color: color-mix(in srgb, var(--amber) 45%, var(--line));
+}
+
+.fader.is-locked .fader-hit,
+.knob.is-locked .knob-hit {
+  cursor: not-allowed;
+}
+
+.fader.is-locked .fader-track,
+.fader.is-locked .fader-thumb,
+.knob.is-locked .knob-dial {
+  opacity: 0.72;
+}
+
+.fader-lock {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--amber) 55%, transparent);
+  background: color-mix(in srgb, var(--amber) 18%, #0b1210);
+  color: var(--amber);
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.fader-lock svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .fader-grid.is-offline .fader {
   opacity: 0.58;
 }

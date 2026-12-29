@@ -1,4 +1,4 @@
-const CACHE = "voidctrl-shell-v42";
+const CACHE = "voidctrl-shell-v43";
 const ASSETS = [
   "/",
   "/index.html",

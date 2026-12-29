@@ -78,6 +78,8 @@ export interface Control {
   accent?: string;
   /** Master controls stay visible on every layout. */
   pinned?: boolean;
+  /** A locked slider keeps its value. Changes are rejected until it is unlocked. */
+  locked?: boolean;
 }
 
 export interface Deck {
@@ -435,6 +437,7 @@ export function validateDecks(input: unknown): ValidateDecksResult {
       }
 
       if (raw.pinned === true) control.pinned = true;
+      if (raw.locked === true && (type === "fader" || type === "knob")) control.locked = true;
       if (raw.size === "sm" || raw.size === "lg" || raw.size === "custom") control.size = raw.size;
       if (control.size === "custom") {
         const sizeDefaults: Record<ControlType, [number, number]> = {
