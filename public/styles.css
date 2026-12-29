@@ -3127,6 +3127,29 @@ dialog.sheet-wide {
   color: var(--text);
 }
 
+.scene-slider-chip.is-picked {
+  border-color: rgba(90, 169, 130, 0.62);
+  background: rgba(90, 169, 130, 0.16);
+}
+
+.scene-slider-value {
+  margin-left: 6px;
+  color: var(--cyan);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+}
+
+.scene-slider-picker {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+}
+
+.scene-slider-picker .hint {
+  margin: 0 0 8px;
+  font-size: 11px;
+}
+
 /* Help --------------------------------------------------------------------- */
 
 .help-body {

@@ -652,11 +652,32 @@ function triggerScene(sceneId: string): ActionResult {
     const found = findPadById(padId);
     if (found) pads.push(found);
   }
-  if (pads.length === 0) {
-    return { ok: false, status: 400, error: "This scene has no pads to fire." };
+  // Sliders saved in the scene. A locked slider keeps its value, so it is skipped.
+  const sliders: { deck: Deck; control: Control; value: number }[] = [];
+  for (const item of scene.sliders || []) {
+    const deck = config.decks.find((entry) => entry.id === item.deckId);
+    const control = deck?.controls.find((entry) => entry.id === item.controlId);
+    if (!deck || !control || (control.type !== "fader" && control.type !== "knob")) continue;
+    if (control.locked) continue;
+    sliders.push({ deck, control, value: item.value });
   }
-  const lastPad = pads[pads.length - 1];
-  const sceneDeckIds = [...new Set(pads.map((pad) => pad.deck.id))];
+  if (pads.length === 0 && sliders.length === 0) {
+    return { ok: false, status: 400, error: "This scene has no pads or sliders to fire." };
+  }
+  const lastPad = pads.length > 0 ? pads[pads.length - 1] : null;
+  const lastSaved = sliders.length > 0 ? sliders[sliders.length - 1] : null;
+  const focusDeckId = lastPad ? lastPad.deck.id : lastSaved!.deck.id;
+  const focusControlId = lastPad ? lastPad.control.id : lastSaved!.control.id;
+  const sceneDeckIds = [...new Set([...pads.map((pad) => pad.deck.id), ...sliders.map((item) => item.deck.id)])];
+  const movedSliders: { deckId: string; controlId: string; value: number }[] = [];
+  const saveMovedSliders = (): void => {
+    for (const slider of movedSliders) {
+      const deck = config.decks.find((entry) => entry.id === slider.deckId);
+      const control = deck?.controls.find((entry) => entry.id === slider.controlId);
+      if (control) control.value = slider.value;
+    }
+    if (movedSliders.length > 0) schedulePersist();
+  };
 
   if (config.protocol === "osc") {
     // A scene sends the latch value 1 for each chosen pad, one after another.
@@ -668,8 +689,20 @@ function triggerScene(sceneId: string): ActionResult {
       }
       activePads.set(pad.deck.id, pad.control.id);
     }
-    lastTrigger = { deckId: lastPad.deck.id, controlId: lastPad.control.id, at: Date.now() };
-    announceFocus(sceneDeckIds, pads[0].deck.id, pads[0].control.id, lastTrigger.at);
+    for (const slider of sliders) {
+      const result = sendControlOsc(slider.deck, slider.control, [slider.value / 127]);
+      if (!result.ok) {
+        saveMovedSliders();
+        broadcastState();
+        return result;
+      }
+      if (slider.control.value !== slider.value) {
+        movedSliders.push({ deckId: slider.deck.id, controlId: slider.control.id, value: slider.value });
+      }
+    }
+    saveMovedSliders();
+    lastTrigger = { deckId: focusDeckId, controlId: focusControlId, at: Date.now() };
+    announceFocus(sceneDeckIds, focusDeckId, focusControlId, lastTrigger.at);
     broadcastState();
     return { ok: true };
   }
@@ -688,8 +721,23 @@ function triggerScene(sceneId: string): ActionResult {
     }
     activePads.set(pad.deck.id, pad.control.id);
   }
-  lastTrigger = { deckId: lastPad.deck.id, controlId: lastPad.control.id, at: Date.now() };
-  announceFocus(sceneDeckIds, pads[0].deck.id, pads[0].control.id, lastTrigger.at);
+  for (const slider of sliders) {
+    if (slider.control.midi === null) continue;
+    const result = midi.sendControlChange(slider.control.midi, slider.value, channel);
+    if (!result.ok) {
+      lastMidiError = result.error;
+      midi.close();
+      saveMovedSliders();
+      broadcastState();
+      return { ok: false, status: 503, error: result.error };
+    }
+    if (slider.control.value !== slider.value) {
+      movedSliders.push({ deckId: slider.deck.id, controlId: slider.control.id, value: slider.value });
+    }
+  }
+  saveMovedSliders();
+  lastTrigger = { deckId: focusDeckId, controlId: focusControlId, at: Date.now() };
+  announceFocus(sceneDeckIds, focusDeckId, focusControlId, lastTrigger.at);
   broadcastState();
   return { ok: true };
 }

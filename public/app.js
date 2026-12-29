@@ -13,6 +13,7 @@
   };
   const MAX_CONTROLS = 32;
   const MAX_SCENES = 12;
+  const MAX_SCENE_SLIDERS = 32;
   const ID_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
 
   // Standalone mode runs inside the Android app from local assets. The phone
@@ -687,9 +688,11 @@
       return { ok: false, error: `You can have up to ${MAX_SCENES} scenes.` };
     }
     const padIds = new Set();
+    const sliders = new Set();
     for (const deck of decks) {
       for (const control of deck.controls) {
         if (control.type === "pad") padIds.add(control.id);
+        if (control.type === "fader" || control.type === "knob") sliders.add(`${deck.id}:${control.id}`);
       }
     }
     const sceneIds = new Set();
@@ -701,21 +704,47 @@
         return { ok: false, error: `Scene ${si + 1} is not valid.` };
       }
       const name = cleanLabel(raw.name, 28) || `Scene ${si + 1}`;
-      if (!Array.isArray(raw.padIds)) {
-        return { ok: false, error: `"${name}" needs at least one pad.` };
+      if (raw.padIds !== undefined && !Array.isArray(raw.padIds)) {
+        return { ok: false, error: `"${name}" needs at least one pad or slider.` };
       }
       const picked = [];
-      for (const rawId of raw.padIds) {
+      for (const rawId of Array.isArray(raw.padIds) ? raw.padIds : []) {
         if (typeof rawId !== "string" || !padIds.has(rawId)) {
           return { ok: false, error: `"${name}" uses a pad that does not exist. Pick its pads again.` };
         }
         if (!picked.includes(rawId)) picked.push(rawId);
       }
-      if (picked.length === 0) {
-        return { ok: false, error: `"${name}" needs at least one pad.` };
-      }
       if (picked.length > 32) {
         return { ok: false, error: `"${name}" has too many pads. The limit is 32.` };
+      }
+      const savedSliders = [];
+      if (raw.sliders !== undefined) {
+        if (!Array.isArray(raw.sliders)) {
+          return { ok: false, error: `"${name}" has an invalid slider list.` };
+        }
+        for (const rawSlider of raw.sliders) {
+          const entry = rawSlider;
+          if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+            return { ok: false, error: `"${name}" has an invalid slider value.` };
+          }
+          const deckId = typeof entry.deckId === "string" ? entry.deckId : "";
+          const controlId = typeof entry.controlId === "string" ? entry.controlId : "";
+          if (!sliders.has(`${deckId}:${controlId}`)) {
+            return { ok: false, error: `"${name}" uses a slider that does not exist. Pick its sliders again.` };
+          }
+          const value = Number(entry.value);
+          if (!Number.isInteger(value) || value < 0 || value > 127) {
+            return { ok: false, error: `"${name}" has a slider value outside 0 to 127.` };
+          }
+          if (savedSliders.some((item) => item.deckId === deckId && item.controlId === controlId)) continue;
+          savedSliders.push({ deckId, controlId, value });
+        }
+        if (savedSliders.length > MAX_SCENE_SLIDERS) {
+          return { ok: false, error: `"${name}" has too many sliders. The limit is ${MAX_SCENE_SLIDERS}.` };
+        }
+      }
+      if (picked.length === 0 && savedSliders.length === 0) {
+        return { ok: false, error: `"${name}" needs at least one pad or slider.` };
       }
       let sceneId =
         validStandaloneId(raw.id) && !sceneIds.has(raw.id)
@@ -724,22 +753,31 @@
       while (sceneIds.has(sceneId)) sceneId = makeDraftId("s", usedSceneIds);
       sceneIds.add(sceneId);
       usedSceneIds.push(sceneId);
-      scenes.push({ id: sceneId, name, padIds: picked });
+      const scene = { id: sceneId, name, padIds: picked };
+      if (savedSliders.length > 0) scene.sliders = savedSliders;
+      scenes.push(scene);
     }
     return { ok: true, scenes };
   }
 
   function pruneStandaloneScenes(decks, scenes) {
     const padIds = new Set();
+    const sliderKeys = new Set();
     for (const deck of decks) {
       for (const control of deck.controls) {
         if (control.type === "pad") padIds.add(control.id);
+        if (control.type === "fader" || control.type === "knob") sliderKeys.add(`${deck.id}:${control.id}`);
       }
     }
     const result = [];
     for (const scene of scenes || []) {
       const kept = (scene.padIds || []).filter((id) => padIds.has(id));
-      if (kept.length > 0) result.push({ ...scene, padIds: kept });
+      const keptSliders = (scene.sliders || []).filter((item) => sliderKeys.has(`${item.deckId}:${item.controlId}`));
+      if (kept.length === 0 && keptSliders.length === 0) continue;
+      const next = { ...scene, padIds: kept };
+      if (keptSliders.length > 0) next.sliders = keptSliders;
+      else delete next.sliders;
+      result.push(next);
     }
     return result;
   }
@@ -922,7 +960,18 @@
         }
       }
     }
-    if (pads.length === 0) return { ok: false, status: 400, error: "This scene has no pads to fire." };
+    // Sliders saved in the scene. A locked slider keeps its value, so it is skipped.
+    const sliders = [];
+    for (const item of scene.sliders || []) {
+      const deck = state.decks.find((entry) => entry.id === item.deckId);
+      const control = deck?.controls.find((entry) => entry.id === item.controlId);
+      if (!deck || !control || (control.type !== "fader" && control.type !== "knob")) continue;
+      if (control.locked) continue;
+      sliders.push({ deck, control, value: item.value });
+    }
+    if (pads.length === 0 && sliders.length === 0) {
+      return { ok: false, status: 400, error: "This scene has no pads or sliders to fire." };
+    }
     for (const pad of pads) {
       const result = standaloneSendControl(pad.deck, pad.control, [1]);
       if (!result.ok) {
@@ -934,9 +983,26 @@
       state.activePads = state.activePads || {};
       state.activePads[pad.deck.id] = pad.control.id;
     }
-    const lastPad = pads[pads.length - 1];
+    for (const slider of sliders) {
+      const result = standaloneSendControl(slider.deck, slider.control, [slider.value / 127]);
+      if (!result.ok) {
+        state.osc.error = result.error;
+        renderTopbar();
+        renderSetupSheet();
+        return { ok: false, status: 503, error: result.error };
+      }
+      slider.control.value = slider.value;
+    }
+    const lastPad = pads.length > 0 ? pads[pads.length - 1] : null;
+    const lastSaved = sliders.length > 0 ? sliders[sliders.length - 1] : null;
     state.osc.error = null;
-    state.lastTrigger = { deckId: lastPad.deck.id, controlId: lastPad.control.id, at: Date.now() };
+    if (lastPad || lastSaved) {
+      state.lastTrigger = {
+        deckId: lastPad ? lastPad.deck.id : lastSaved.deck.id,
+        controlId: lastPad ? lastPad.control.id : lastSaved.control.id,
+        at: Date.now(),
+      };
+    }
     scheduleStandaloneSave();
     return { ok: true };
   }
@@ -1905,8 +1971,11 @@
 
     const gridCols = padColumnCount(pads.length);
     const deckPadIds = new Set(pads.map((control) => control.id));
+    const deckControlMap = new Map(deck.controls.map((control) => [control.id, control]));
     const deckScenes = (state.scenes || []).filter(
-      (scene) => Array.isArray(scene.padIds) && scene.padIds.some((id) => deckPadIds.has(id)),
+      (scene) =>
+        (Array.isArray(scene.padIds) && scene.padIds.some((id) => deckPadIds.has(id))) ||
+        (scene.sliders || []).some((item) => item.deckId === deck.id && deckControlMap.has(item.controlId)),
     );
     const hasScene = deckScenes.length > 0;
 
@@ -1918,9 +1987,16 @@
         ? `<div class="scene-bar${deckScenes.length > 1 ? " is-multi" : ""}">
           ${deckScenes
             .map((scene) => {
-              const labels = scene.padIds
-                .map((id) => findPadInfo(id)?.control.label)
-                .filter(Boolean);
+              const labels = [
+                ...scene.padIds.map((id) => findPadInfo(id)?.control.label).filter(Boolean),
+                ...(scene.sliders || [])
+                  .filter((item) => item.deckId === deck.id)
+                  .map((item) => {
+                    const control = deckControlMap.get(item.controlId);
+                    return control ? `${control.label} ${Math.round((item.value / 127) * 100)}%` : null;
+                  })
+                  .filter(Boolean),
+              ];
               const shown =
                 labels.length > 4
                   ? `${labels.slice(0, 4).join(" \u00b7 ")} +${labels.length - 4}`
@@ -4263,8 +4339,20 @@
       if (!scene) continue;
       const nameInput = $('[data-field="scene-name"]', card);
       if (nameInput) scene.name = nameInput.value;
-      scene.padIds = $$(".scene-pad-chip.is-picked", card).map((chip) => chip.dataset.padId);
+      scene.padIds = $$(".scene-pad-chip.is-picked:not(.scene-slider-chip)", card).map((chip) => chip.dataset.padId);
+      if (scene.sliders) {
+        const saved = scene.sliders;
+        scene.sliders = $$(".scene-slider-chip.is-picked", card)
+          .map((chip) => saved.find((item) => item.deckId === chip.dataset.deckId && item.controlId === chip.dataset.sliderId))
+          .filter(Boolean);
+      }
     }
+  }
+
+  function sceneSliderChipHtml(deck, control, pickedValue) {
+    const picked = pickedValue !== null && pickedValue !== undefined;
+    const shown = picked ? `${Math.round((Number(pickedValue) / 127) * 100)}%` : "";
+    return `<button type="button" class="scene-pad-chip scene-slider-chip${picked ? " is-picked" : ""}" data-deck-id="${escapeHtml(deck.id)}" data-slider-id="${escapeHtml(control.id)}" aria-pressed="${picked}">${escapeHtml(control.label)}${picked ? `<span class="scene-slider-value mono">${shown}</span>` : ""}</button>`;
   }
 
   function renderScenesDialog() {
@@ -4296,6 +4384,20 @@
               </div>`;
             })
             .join("");
+          const savedSliders = new Map((scene.sliders || []).map((item) => [`${item.deckId}:${item.controlId}`, item.value]));
+          const sliderGroups = (state?.decks || [])
+            .map((deck) => {
+              const deckSliders = deck.controls.filter((control) => (control.type === "fader" || control.type === "knob") && !control.locked);
+              if (deckSliders.length === 0) return "";
+              const chips = deckSliders
+                .map((control) => sceneSliderChipHtml(deck, control, savedSliders.get(`${deck.id}:${control.id}`) ?? null))
+                .join("");
+              return `<div class="scene-pad-group">
+                <span class="scene-pad-group-label">${escapeHtml(deck.name)}</span>
+                ${chips}
+              </div>`;
+            })
+            .join("");
           return `<div class="scene-edit-card" data-scene-id="${escapeHtml(scene.id)}">
             <div class="scene-edit-head">
               <span class="type-pill type-pad">SCENE</span>
@@ -4303,6 +4405,10 @@
               <button type="button" class="icon-btn square" data-action="remove-scene" aria-label="Remove ${escapeHtml(scene.name)}" title="Remove scene">${TRASH_ICON}</button>
             </div>
             <div class="scene-pad-picker">${groups || '<p class="scenes-empty">Add pads to a layout first.</p>'}</div>
+            ${sliderGroups ? `<div class="scene-pad-picker scene-slider-picker">
+              <p class="hint">Sliders: tap one to save its current value in this scene.</p>
+              ${sliderGroups}
+            </div>` : ""}
           </div>`;
         })
         .join("");
@@ -4318,6 +4424,7 @@
       id: scene.id,
       name: scene.name,
       padIds: [...scene.padIds],
+      sliders: (scene.sliders || []).map((item) => ({ ...item })),
     }));
     renderScenesDialog();
     const dialog = $("#scenes-dialog");
@@ -4340,7 +4447,7 @@
       "s",
       sceneDraft.map((scene) => scene.id),
     );
-    sceneDraft.push({ id, name, padIds: [] });
+    sceneDraft.push({ id, name, padIds: [], sliders: [] });
     renderScenesDialog();
     const card = $$("#scenes-list .scene-edit-card").find((item) => item.dataset.sceneId === id);
     if (card) {
@@ -4363,6 +4470,36 @@
       syncSceneDraftFromDom();
       sceneDraft = sceneDraft.filter((scene) => scene.id !== card.dataset.sceneId);
       renderScenesDialog();
+      return;
+    }
+    const sliderChip = event.target.closest(".scene-slider-chip");
+    if (sliderChip) {
+      const card = sliderChip.closest(".scene-edit-card");
+      if (!card) return;
+      const scene = sceneDraft.find((item) => item.id === card.dataset.sceneId);
+      if (!scene) return;
+      const deckId = sliderChip.dataset.deckId;
+      const controlId = sliderChip.dataset.sliderId;
+      const deck = findDeck(deckId);
+      const control = deck?.controls.find((item) => item.id === controlId);
+      if (!deck || !control) return;
+      scene.sliders = scene.sliders || [];
+      const index = scene.sliders.findIndex((item) => item.deckId === deckId && item.controlId === controlId);
+      if (index >= 0) {
+        scene.sliders.splice(index, 1);
+        sliderChip.outerHTML = sceneSliderChipHtml(deck, control, null);
+      } else if (control.locked) {
+        toast(`"${control.label}" is locked. Unlock it to save its value in a scene.`, "error", "scene-slider-locked");
+        return;
+      } else if (scene.sliders.length >= MAX_SCENE_SLIDERS) {
+        toast(`A scene can save up to ${MAX_SCENE_SLIDERS} sliders.`, "error", "scene-slider-max");
+        return;
+      } else {
+        const value = clamp(Math.round(Number(control.value) || 0), 0, 127);
+        scene.sliders.push({ deckId, controlId, value });
+        sliderChip.outerHTML = sceneSliderChipHtml(deck, control, value);
+      }
+      $("#scenes-error").hidden = true;
       return;
     }
     const chip = event.target.closest(".scene-pad-chip");

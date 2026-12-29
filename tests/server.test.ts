@@ -570,6 +570,153 @@ describe("VoidCTRL server", () => {
     }
   });
 
+  test("fires saved slider values with a scene and skips locked sliders", async () => {
+    const socket = dgram.createSocket("udp4");
+    const received: Buffer[] = [];
+    socket.on("message", (message) => received.push(Buffer.from(message)));
+    await new Promise<void>((resolve, reject) => {
+      socket.once("error", reject);
+      socket.bind(0, "127.0.0.1", () => resolve());
+    });
+    const bound = socket.address();
+    const oscPort = typeof bound === "object" ? bound.port : 0;
+
+    const decode = (message: Buffer) => {
+      let offset = 0;
+      const readString = () => {
+        const end = message.indexOf(0, offset);
+        const value = message.toString("utf8", offset, end);
+        offset = Math.ceil((end + 1) / 4) * 4;
+        return value;
+      };
+      const oscAddress = readString();
+      const type = readString();
+      const value = type === ",f" ? message.readFloatBE(offset) : message.readInt32BE(offset);
+      return { address: oscAddress, type, value };
+    };
+
+    try {
+      const decks = [
+        {
+          id: "d_sl",
+          name: "Sliders",
+          controls: [
+            { id: "c_pad", type: "pad", label: "Cue 1", midi: 36, value: 0 },
+            { id: "c_f1", type: "fader", label: "Dimmer", midi: 1, value: 100 },
+            { id: "c_f2", type: "fader", label: "Speed", midi: 2, value: 20, locked: true },
+          ],
+        },
+      ];
+      const saved = await sendJson(
+        "/api/config",
+        {
+          protocol: "osc",
+          oscHost: "127.0.0.1",
+          oscPort,
+          decks,
+          scenes: [
+            {
+              id: "s_look",
+              name: "Look",
+              padIds: ["c_pad"],
+              sliders: [
+                { deckId: "d_sl", controlId: "c_f1", value: 64 },
+                { deckId: "d_sl", controlId: "c_f2", value: 120 },
+              ],
+            },
+            {
+              id: "s_only",
+              name: "Sliders only",
+              padIds: [],
+              sliders: [{ deckId: "d_sl", controlId: "c_f1", value: 0 }],
+            },
+          ],
+        },
+        "PUT",
+      );
+      expect(saved.status).toBe(200);
+      expect(saved.body.state.scenes[0].sliders).toEqual([
+        { deckId: "d_sl", controlId: "c_f1", value: 64 },
+        { deckId: "d_sl", controlId: "c_f2", value: 120 },
+      ]);
+      expect(saved.body.state.scenes[1].padIds).toEqual([]);
+
+      // A scene may not save a value on a control that is not a slider.
+      const badSlider = await sendJson(
+        "/api/config",
+        {
+          decks,
+          scenes: [
+            {
+              id: "s_bad",
+              name: "Bad",
+              padIds: [],
+              sliders: [{ deckId: "d_sl", controlId: "c_pad", value: 10 }],
+            },
+          ],
+        },
+        "PUT",
+      );
+      expect(badSlider.status).toBe(409);
+      expect(badSlider.body.error).toContain("slider that does not exist");
+
+      // Restore the two good scenes after the rejected save.
+      const restored = await sendJson(
+        "/api/config",
+        {
+          scenes: [
+            {
+              id: "s_look",
+              name: "Look",
+              padIds: ["c_pad"],
+              sliders: [
+                { deckId: "d_sl", controlId: "c_f1", value: 64 },
+                { deckId: "d_sl", controlId: "c_f2", value: 120 },
+              ],
+            },
+            {
+              id: "s_only",
+              name: "Sliders only",
+              padIds: [],
+              sliders: [{ deckId: "d_sl", controlId: "c_f1", value: 0 }],
+            },
+          ],
+        },
+        "PUT",
+      );
+      expect(restored.status).toBe(200);
+
+      const fired = await sendJson("/api/scene", { sceneId: "s_look" });
+      expect(fired.status).toBe(200);
+      const deadline = Date.now() + 3000;
+      while (received.length < 2 && Date.now() < deadline) await Bun.sleep(20);
+      const messages = received.map(decode);
+      expect(messages[0]).toEqual({ address: "/voidctrl/cue/1", type: ",i", value: 1 });
+      expect(messages[1].address).toBe("/voidctrl/fader/1");
+      expect(messages[1].type).toBe(",f");
+      expect(messages[1].value).toBeCloseTo(64 / 127, 4);
+      const deckAfter = fired.body.state.decks.find((deck: any) => deck.id === "d_sl");
+      expect(deckAfter.controls.find((control: any) => control.id === "c_f1").value).toBe(64);
+      // The locked slider keeps its value, so the scene does not send it.
+      expect(deckAfter.controls.find((control: any) => control.id === "c_f2").value).toBe(20);
+      expect(messages.some((message) => message.address === "/voidctrl/fader/2")).toBe(false);
+
+      received.length = 0;
+      const only = await sendJson("/api/scene", { sceneId: "s_only" });
+      expect(only.status).toBe(200);
+      while (received.length < 1 && Date.now() < deadline) await Bun.sleep(20);
+      const onlyMessages = received.map(decode);
+      expect(onlyMessages).toEqual([{ address: "/voidctrl/fader/1", type: ",f", value: 0 }]);
+      expect(
+        only.body.state.decks
+          .find((deck: any) => deck.id === "d_sl")
+          .controls.find((control: any) => control.id === "c_f1").value,
+      ).toBe(0);
+    } finally {
+      socket.close();
+    }
+  });
+
   test("choosing MadMapper adds the 16-pad, 4-knob layout once", async () => {
     const before = await getState();
     expect(before.decks.some((deck: any) => deck.template === "madmapper")).toBe(false);
