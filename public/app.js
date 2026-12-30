@@ -2551,6 +2551,12 @@
           '<span class="arrange-handle" data-resize-handle aria-hidden="true" title="Drag to resize"></span>',
         );
       }
+      if (!$("[data-arrange-add]", el)) {
+        el.insertAdjacentHTML(
+          "beforeend",
+          '<span class="arrange-add" data-arrange-add aria-hidden="true" title="Add one more like this">+</span>',
+        );
+      }
       const ref = controlRefFromElement(el);
       const control = ref ? state?.decks.find((d) => d.id === ref.deckId)?.controls.find((c) => c.id === ref.controlId) : null;
       if (control && el.parentElement) {
@@ -3236,6 +3242,14 @@
       event.stopPropagation();
       return;
     }
+    const addBtn = event.target.closest("[data-arrange-add]");
+    if (addBtn) {
+      if (!arrangeMode || layoutLocked) return;
+      const tile = addBtn.closest(ARRANGE_TILE_SELECTOR);
+      const ref = tile ? controlRefFromElement(tile) : null;
+      if (ref) void addControlQuick(ref.deckId, ref.controlId);
+      return;
+    }
     if (arrangeMode && event.target.closest("#stage-controls")) return;
     const lockBtn = event.target.closest("[data-fader-lock]");
     if (lockBtn) {
@@ -3488,6 +3502,7 @@
   // XY pads ----------------------------------------------------------------
 
   function handleStagePointerDown(event) {
+    if (event.target.closest("[data-arrange-add]")) return;
     const tile = event.target.closest(".pad, .fader, .knob, .xy, .toggle, .color-control");
     if (tile) {
       rememberTouchedControl(tile);
@@ -5975,6 +5990,85 @@
     else if (source.type === "pad" || source.type === "toggle") copy.value = 0;
     deck.controls.splice(index + 1, 0, copy);
     await commitDecks(decks, { successMessage: `"${source.label}" duplicated.` });
+  }
+
+  function nextAddedLabel(sourceLabel, deck) {
+    const taken = new Set(deck.controls.map((control) => String(control.label).toLowerCase()));
+    const raw = String(sourceLabel || "").trim() || "Control";
+    const match = /^(.*?)(\d+)$/.exec(raw);
+    if (match && match[1].trim()) {
+      const base = match[1];
+      const digits = match[2];
+      for (let attempt = 0, number = Number(digits) + 1; attempt < 100; attempt += 1, number += 1) {
+        const label = `${base}${String(number).padStart(digits.length, "0")}`.slice(0, 28).trim();
+        if (!taken.has(label.toLowerCase())) return label;
+      }
+    }
+    for (let number = 2; number < 100; number += 1) {
+      const suffix = ` ${number}`;
+      const base = raw.length + suffix.length > 28 ? raw.slice(0, 28 - suffix.length).trim() : raw;
+      const label = `${base}${suffix}`;
+      if (!taken.has(label.toLowerCase())) return label;
+    }
+    return raw.slice(0, 28);
+  }
+
+  async function addControlQuick(deckId, controlId) {
+    if (!state || layoutLocked) return;
+    const decks = structuredClone(state.decks);
+    const deck = decks.find((item) => item.id === deckId);
+    const index = deck ? deck.controls.findIndex((item) => item.id === controlId) : -1;
+    if (!deck || index < 0) return;
+    if (deck.controls.length >= MAX_CONTROLS) {
+      toast(`This layout already has ${MAX_CONTROLS} controls, the maximum.`, "error", "arrange-add-max");
+      return;
+    }
+    const source = deck.controls[index];
+    const needsMidi = controlNeedsMidi(source.type);
+    const isNote = source.type === "pad" || source.type === "toggle";
+    let midi = null;
+    if (needsMidi) {
+      const used = new Set();
+      for (const item of decks) {
+        for (const control of item.controls) {
+          const controlIsNote = control.type === "pad" || control.type === "toggle";
+          if (controlNeedsMidi(control.type) && controlIsNote === isNote && Number.isInteger(control.midi)) {
+            used.add(control.midi);
+          }
+        }
+      }
+      const start = isNote ? 36 : 1;
+      let found = -1;
+      for (let offset = 0; offset < 128; offset += 1) {
+        const candidate = (start + offset) % 128;
+        if (!used.has(candidate)) {
+          found = candidate;
+          break;
+        }
+      }
+      if (found < 0) {
+        toast(`All 128 ${isNote ? "MIDI notes" : "MIDI CC numbers"} are already in use.`, "error", "arrange-add-midi");
+        return;
+      }
+      midi = found;
+    }
+    const allIds = decks.flatMap((item) => item.controls.map((control) => control.id));
+    const copy = {
+      ...structuredClone(source),
+      id: makeDraftId("c", allIds),
+      label: nextAddedLabel(source.label, deck),
+      midi,
+    };
+    delete copy.pinned;
+    delete copy.locked;
+    if (source.type === "fader" || source.type === "knob") copy.value = 64;
+    else if (source.type === "pad" || source.type === "toggle") copy.value = 0;
+    else if (source.type === "xy") {
+      copy.value = 64;
+      copy.value2 = 64;
+    }
+    deck.controls.splice(index + 1, 0, copy);
+    await commitDecks(decks, { successMessage: `"${copy.label}" added.` });
   }
 
   async function setControlSizeQuick(deckId, controlId, size, custom) {
