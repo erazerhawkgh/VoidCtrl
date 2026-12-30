@@ -451,6 +451,15 @@ function sendSocketError(ws: Ws, requestId: unknown, error: string, extra?: Reco
   }
 }
 
+function sendSocketAck(ws: Ws, requestId: unknown): void {
+  if (typeof requestId !== "string" || !requestId) return;
+  try {
+    ws.send(JSON.stringify({ type: "ack", requestId }));
+  } catch {
+    // The client may have closed already.
+  }
+}
+
 function persistNow(): boolean {
   if (persistTimer) {
     clearTimeout(persistTimer);
@@ -1575,6 +1584,7 @@ function handleSocketMessage(ws: Ws, raw: string | Buffer): void {
   if (message.type === "trigger") {
     const result = triggerPad(deckId, controlId);
     if (!result.ok) sendSocketError(ws, message.requestId, result.error, { kind: "trigger" });
+    else sendSocketAck(ws, message.requestId);
     return;
   }
 
@@ -1582,6 +1592,7 @@ function handleSocketMessage(ws: Ws, raw: string | Buffer): void {
     const sceneId = typeof message.sceneId === "string" ? message.sceneId : "";
     const result = triggerScene(sceneId);
     if (!result.ok) sendSocketError(ws, message.requestId, result.error, { kind: "scene", sceneId });
+    else sendSocketAck(ws, message.requestId);
     return;
   }
 

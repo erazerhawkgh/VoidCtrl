@@ -272,6 +272,10 @@ describe("VoidCTRL server", () => {
       expect(triggered.state.lastTrigger.controlId).toBe("c_pad");
       expect(triggered.state.midi.channel).toBe(16);
 
+      // The server confirms the trigger directly so the phone does not wait for a state frame.
+      const ack = await socket.waitFor((message) => message.type === "ack" && message.requestId === "t1");
+      expect(ack.requestId).toBe("t1");
+
       // Every screen is told which layout the fired pad belongs to.
       const focus = await socket.waitFor((message) => message.type === "focus" && message.deckId === "d_test");
       expect(focus.deckIds).toEqual(["d_test"]);

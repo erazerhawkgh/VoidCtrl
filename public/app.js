@@ -70,6 +70,11 @@
   let wsOpen = false;
   let wsAttempts = 0;
   let reconnectTimer = null;
+  let socketHeartbeat = null;
+  let lastSocketMessageAt = 0;
+  const SOCKET_PING_AFTER_MS = 3000;
+  const SOCKET_DEAD_AFTER_MS = 9000;
+  const TRIGGER_TIMEOUT_MS = 3500;
 
   let currentDeckId = null;
   let networkIndex = 0;
@@ -1376,6 +1381,8 @@
       if (ws !== socket) return;
       wsOpen = true;
       wsAttempts = 0;
+      lastSocketMessageAt = Date.now();
+      startSocketHeartbeat();
       renderTopbar();
       renderSetupSheet();
       markUpdateIfRestarted();
@@ -1383,6 +1390,7 @@
 
     socket.onmessage = (event) => {
       if (ws !== socket) return;
+      lastSocketMessageAt = Date.now();
       let message;
       try {
         message = JSON.parse(event.data);
@@ -1395,6 +1403,7 @@
     socket.onclose = () => {
       if (ws !== socket) return;
       wsOpen = false;
+      stopSocketHeartbeat();
       renderTopbar();
       renderSetupSheet();
       scheduleReconnect();
@@ -1420,7 +1429,56 @@
     }, delay);
   }
 
+  // Sends a ping when the socket has been quiet. A dead socket would otherwise
+  // look open after the phone sleeps or the Wi-Fi changes.
+  function startSocketHeartbeat() {
+    stopSocketHeartbeat();
+    socketHeartbeat = setInterval(() => {
+      if (!wsOpen || !ws || ws.readyState !== WebSocket.OPEN) return;
+      const silentFor = Date.now() - lastSocketMessageAt;
+      if (silentFor >= SOCKET_DEAD_AFTER_MS) {
+        recoverSocket();
+        return;
+      }
+      if (silentFor >= SOCKET_PING_AFTER_MS) {
+        try {
+          ws.send(JSON.stringify({ type: "ping" }));
+        } catch {
+          recoverSocket();
+        }
+      }
+    }, 1500);
+  }
+
+  function stopSocketHeartbeat() {
+    if (socketHeartbeat) {
+      clearInterval(socketHeartbeat);
+      socketHeartbeat = null;
+    }
+  }
+
+  // Checks a socket that just woke up. Reconnect if no answer comes in about a second.
+  function checkSocketNow() {
+    if (!wsOpen || !ws || ws.readyState !== WebSocket.OPEN) return;
+    try {
+      ws.send(JSON.stringify({ type: "ping" }));
+    } catch {
+      recoverSocket();
+      return;
+    }
+    lastSocketMessageAt = Date.now() - SOCKET_DEAD_AFTER_MS + 1200;
+  }
+
+  // Closes a socket that stopped answering and connects again.
+  function recoverSocket() {
+    if (STANDALONE || !appStarted) return;
+    disconnectSocket();
+    wsAttempts = 0;
+    scheduleReconnect();
+  }
+
   function disconnectSocket() {
+    stopSocketHeartbeat();
     if (reconnectTimer) {
       clearTimeout(reconnectTimer);
       reconnectTimer = null;
@@ -1467,6 +1525,14 @@
       currentDeckId = targetId;
       persistDeckChoice();
       renderAll();
+      return;
+    }
+
+    if (message.type === "ack") {
+      if (typeof message.requestId === "string" && pendingTriggers.has(message.requestId)) {
+        clearTimeout(pendingTriggers.get(message.requestId));
+        pendingTriggers.delete(message.requestId);
+      }
       return;
     }
 
@@ -2953,12 +3019,17 @@
   }
 
   function fireAction(message, fallbackError) {
-    if (wsOpen && ws && ws.readyState === WebSocket.OPEN) {
+    const socketLooksOpen = wsOpen && ws && ws.readyState === WebSocket.OPEN;
+    if (socketLooksOpen && Date.now() - lastSocketMessageAt >= SOCKET_DEAD_AFTER_MS) {
+      // The socket went quiet (for example after the phone woke up). Use HTTP and connect again.
+      recoverSocket();
+    } else if (socketLooksOpen) {
       const requestId = nextRequestId(message.type === "scene" ? "s" : "t");
       const timer = setTimeout(() => {
         pendingTriggers.delete(requestId);
         toast("The desktop app did not answer. Check the connection.", "error", "trigger-timeout");
-      }, 2500);
+        recoverSocket();
+      }, TRIGGER_TIMEOUT_MS);
       pendingTriggers.set(requestId, timer);
       try {
         ws.send(JSON.stringify({ ...message, requestId }));
@@ -6944,6 +7015,7 @@
           connectSocket();
         } else {
           renderTopbar();
+          checkSocketNow();
         }
       }
     });
