@@ -1241,6 +1241,19 @@
     };
   }
 
+  function standaloneTapTempo() {
+    const result = standaloneOscSend("/voidctrl/taptempo", "i", 1);
+    if (!result.ok) {
+      if (state) state.osc.error = result.error;
+      renderTopbar();
+      renderSetupSheet();
+      return { ok: false, status: 503, error: result.error };
+    }
+    state.osc.error = null;
+    scheduleStandaloneSave();
+    return { ok: true };
+  }
+
   async function standaloneFetch(path, options = {}) {
     let body = options.body;
     if (typeof body === "string") {
@@ -1280,6 +1293,11 @@
     }
     if (path === "/api/color" && method === "POST") {
       const result = standaloneSetColor(body.deckId || "", body.controlId || "", body.rgb);
+      if (!result.ok) return { ok: false, status: result.status, data: { ok: false, error: result.error } };
+      return { ok: true, status: 200, data: { ok: true, youAreLocal: true, state } };
+    }
+    if (path === "/api/taptempo" && method === "POST") {
+      const result = standaloneTapTempo();
       if (!result.ok) return { ok: false, status: result.status, data: { ok: false, error: result.error } };
       return { ok: true, status: 200, data: { ok: true, youAreLocal: true, state } };
     }
@@ -2776,7 +2794,7 @@
         </li>
         <li>
           <h3>Teach your other controls</h3>
-          <p>Knobs send <strong>/voidctrl/knob/&lt;number&gt;</strong>. Toggles send <strong>/voidctrl/toggle/&lt;number&gt;</strong> with 1 for on and 0 for off. XY pads send <strong>/voidctrl/xy/&lt;number&gt;/x</strong> and <strong>/y</strong>. The colour picker sends <strong>/voidctrl/color/&lt;number&gt;/r</strong>, <strong>/g</strong>, <strong>/b</strong> (or h, s, v). In the layout editor, tap <strong>OSC</strong> next to any control to set your own address, type (Float or Int), value range, or several messages.</p>
+          <p>Knobs send <strong>/voidctrl/knob/&lt;number&gt;</strong>. Toggles send <strong>/voidctrl/toggle/&lt;number&gt;</strong> with 1 for on and 0 for off. XY pads send <strong>/voidctrl/xy/&lt;number&gt;/x</strong> and <strong>/y</strong>. The colour picker sends <strong>/voidctrl/color/&lt;number&gt;/r</strong>, <strong>/g</strong>, <strong>/b</strong> (or h, s, v). The <strong>Tap tempo</strong> button sends <strong>/voidctrl/taptempo</strong> with value 1. In the layout editor, tap <strong>OSC</strong> next to any control to set your own address, type (Float or Int), value range, or several messages.</p>
         </li>
       </ol>
       <div class="help-note"><strong>Good to know:</strong> OSC mappings live inside your software, not inside VoidCTRL. Address numbers follow the order of pads and faders in each layout. All settings are saved on this phone. To link to the PC app instead, open Setup and tap <strong>Switch mode</strong>.</div>`;
@@ -2972,6 +2990,28 @@
 
   function triggerControl(deckId, controlId) {
     fireAction({ type: "trigger", deckId, controlId }, "Could not fire that pad.");
+  }
+
+  async function sendTapTempo() {
+    const btn = $("#tap-tempo-btn");
+    if (btn) {
+      btn.classList.add("is-tapped");
+      setTimeout(() => btn.classList.remove("is-tapped"), 140);
+    }
+    try {
+      const res = await apiFetch("/api/taptempo", { method: "POST", body: {} });
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      if (!res.ok || !res.data?.ok) {
+        toast(res.data?.error || "Could not send tap tempo.", "error", "taptempo");
+        return;
+      }
+      if (res.data.state) applyState(res.data.state);
+    } catch {
+      toast("Cannot reach the desktop app. Check that VoidCTRL is still open.", "error", "offline-taptempo");
+    }
   }
 
   function triggerScene(sceneId) {
@@ -6605,6 +6645,8 @@
     if (lockBtn) lockBtn.addEventListener("click", toggleLayoutLock);
     const arrangeBtn = $("#arrange-btn");
     if (arrangeBtn) arrangeBtn.addEventListener("click", toggleArrangeMode);
+    const tapTempoBtn = $("#tap-tempo-btn");
+    if (tapTempoBtn) tapTempoBtn.addEventListener("click", () => void sendTapTempo());
     const destDialog = $("#dest-dialog");
     if (destDialog) {
       destDialog.addEventListener("click", handleDestDialogClick);

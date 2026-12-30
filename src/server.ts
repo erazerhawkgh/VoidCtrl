@@ -546,6 +546,15 @@ function sendControlOsc(deck: Deck, control: Control, slots: number[]): ActionRe
   return { ok: true };
 }
 
+function sendTapTempo(): ActionResult {
+  const result = osc.send("/voidctrl/taptempo", 1, "i", config.oscHost, config.oscPort);
+  if (!result.ok) {
+    broadcastState();
+    return { ok: false, status: 503, error: result.error };
+  }
+  return { ok: true };
+}
+
 function rgbToHsv(r: number, g: number, b: number): [number, number, number] {
   const rn = r / 255;
   const gn = g / 255;
@@ -1378,6 +1387,12 @@ async function handleApi(request: Request, url: URL, server: IpServer): Promise<
     if (!parsed.ok) return json({ ok: false, error: parsed.error }, 400);
     const sceneId = typeof parsed.body.sceneId === "string" ? parsed.body.sceneId : "";
     const result = triggerScene(sceneId);
+    if (!result.ok) return json({ ok: false, error: result.error }, result.status);
+    return json({ ok: true, youAreLocal: auth.local, state: buildState() });
+  }
+
+  if (route === "POST /api/taptempo") {
+    const result = sendTapTempo();
     if (!result.ok) return json({ ok: false, error: result.error }, result.status);
     return json({ ok: true, youAreLocal: auth.local, state: buildState() });
   }

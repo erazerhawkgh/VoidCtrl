@@ -448,6 +448,11 @@ describe("VoidCTRL server", () => {
       expect(faderMessage.address).toBe("/voidctrl/fader/1");
       expect(faderMessage.type).toBe(",f");
       expect(faderMessage.value).toBeCloseTo(64 / 127, 4);
+
+      const tap = await sendJson("/api/taptempo", {});
+      expect(tap.status).toBe(200);
+      const tapMessage = decode(await waitForMessage(3));
+      expect(tapMessage).toEqual({ address: "/voidctrl/taptempo", type: ",i", value: 1 });
     } finally {
       socket.close();
     }

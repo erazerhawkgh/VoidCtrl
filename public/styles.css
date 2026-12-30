@@ -4328,6 +4328,19 @@ body.is-locked #edit-scenes-btn {
   border-color: transparent;
 }
 
+.tap-tempo-btn {
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.tap-tempo-btn.is-tapped {
+  color: #06120d;
+  background: var(--accent);
+  border-color: transparent;
+}
+
 /* Master bar */
 
 .master-bar {
