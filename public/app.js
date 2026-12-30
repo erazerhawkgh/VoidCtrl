@@ -85,6 +85,7 @@
   const TAP_TEMPO_MAX_INTERVALS = 4;
   const TAP_TEMPO_FULL_BPM = 1000;
   let tapTempoTimes = [];
+  let tapTempoLabelTimer = 0;
 
   let currentDeckId = null;
   let networkIndex = 0;
@@ -3197,6 +3198,17 @@
     return Math.min(1, Math.max(0, bpm / TAP_TEMPO_FULL_BPM));
   }
 
+  function flashTapTempoLabel(text) {
+    const btn = $("#tap-tempo-btn");
+    if (!btn) return;
+    clearTimeout(tapTempoLabelTimer);
+    btn.textContent = text;
+    tapTempoLabelTimer = setTimeout(() => {
+      const current = $("#tap-tempo-btn");
+      if (current) current.textContent = "Tap tempo";
+    }, 1200);
+  }
+
   async function sendTapTempo() {
     const btn = $("#tap-tempo-btn");
     if (btn) {
@@ -3205,7 +3217,11 @@
     }
     const value = nextTapTempoValue();
     // The first tap has no interval yet. Tap again on the beat to send a tempo.
-    if (value === null) return;
+    if (value === null) {
+      flashTapTempoLabel("Tap again");
+      return;
+    }
+    flashTapTempoLabel(`${Math.round(value * TAP_TEMPO_FULL_BPM)} BPM`);
     try {
       const res = await apiFetch("/api/taptempo", { method: "POST", body: { value } });
       if (res.status === 401) {
