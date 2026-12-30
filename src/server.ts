@@ -1,5 +1,5 @@
 import dgram from "node:dgram";
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { hostname, networkInterfaces } from "node:os";
 import path from "node:path";
 import type { FileSink, ServerWebSocket } from "bun";
@@ -480,6 +480,72 @@ function schedulePersist(): void {
     persistTimer = null;
     persistNow();
   }, 350);
+}
+
+// ---------------------------------------------------------------------------
+// Saved projects: Settings -> General -> Projects
+// ---------------------------------------------------------------------------
+
+const projectsDir = path.join(dataDir, "projects");
+const PROJECT_NAME_MAX = 28;
+const PROJECT_NAME_RE = /^[A-Za-z0-9 _-]+$/;
+
+function cleanProjectName(input: unknown): string | null {
+  const name = String(input ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, PROJECT_NAME_MAX)
+    .trim();
+  if (!name || !PROJECT_NAME_RE.test(name)) return null;
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(name)) return null;
+  return name;
+}
+
+function projectFilePath(name: string): string {
+  return path.join(projectsDir, `${name.toLowerCase()}.json`);
+}
+
+function projectSnapshot(name: string): Record<string, unknown> {
+  return {
+    app: "voidctrl",
+    kind: "project",
+    version: 1,
+    name,
+    savedAt: new Date().toISOString(),
+    target: config.target,
+    protocol: config.protocol,
+    oscHost: config.oscHost,
+    oscPort: config.oscPort,
+    decks: config.decks,
+    scenes: config.scenes,
+    destinations: config.destinations,
+  };
+}
+
+function listProjects(): Array<{ name: string; savedAt: string }> {
+  let files: string[] = [];
+  try {
+    files = readdirSync(projectsDir).filter((file) => file.toLowerCase().endsWith(".json"));
+  } catch {
+    files = [];
+  }
+  const projects: Array<{ name: string; savedAt: string }> = [];
+  for (const file of files) {
+    try {
+      const parsed = JSON.parse(readFileSync(path.join(projectsDir, file), "utf8")) as {
+        name?: unknown;
+        savedAt?: unknown;
+      };
+      const name =
+        typeof parsed.name === "string" && cleanProjectName(parsed.name)
+          ? String(parsed.name)
+          : file.replace(/\.json$/i, "");
+      projects.push({ name, savedAt: typeof parsed.savedAt === "string" ? parsed.savedAt : "" });
+    } catch {
+      // Skip a project file that cannot be read.
+    }
+  }
+  return projects.sort((a, b) => b.savedAt.localeCompare(a.savedAt));
 }
 
 type ActionError = { ok: false; status: number; error: string };
@@ -1376,6 +1442,53 @@ async function handleApi(request: Request, url: URL, server: IpServer): Promise<
   // Any paired device may edit layouts, like the pads and faders on the phone remote.
   if (route === "PUT /api/config") {
     return handleConfigPut(request);
+  }
+
+  if (route === "GET /api/projects") {
+    return json({ ok: true, projects: listProjects() });
+  }
+
+  if (
+    route === "POST /api/projects/save" ||
+    route === "POST /api/projects/open" ||
+    route === "POST /api/projects/delete"
+  ) {
+    const parsed = await readJsonBody(request);
+    if (!parsed.ok) return json({ ok: false, error: parsed.error }, 400);
+    const name = cleanProjectName(parsed.body.name);
+    if (!name) {
+      return json(
+        { ok: false, error: "Use letters, numbers, spaces, dashes or underscores in the project name." },
+        400,
+      );
+    }
+    const file = projectFilePath(name);
+    if (route === "POST /api/projects/save") {
+      try {
+        mkdirSync(projectsDir, { recursive: true });
+        writeFileSync(file, `${JSON.stringify(projectSnapshot(name), null, 2)}\n`, "utf8");
+      } catch {
+        return json({ ok: false, error: "Could not save the project. Check that the data folder is writable." }, 500);
+      }
+      return json({ ok: true, projects: listProjects() });
+    }
+    if (!existsSync(file)) {
+      return json({ ok: false, error: `Project "${name}" was not found.` }, 404);
+    }
+    if (route === "POST /api/projects/delete") {
+      try {
+        unlinkSync(file);
+      } catch {
+        return json({ ok: false, error: "Could not delete the project." }, 500);
+      }
+      return json({ ok: true, projects: listProjects() });
+    }
+    try {
+      const project: unknown = JSON.parse(readFileSync(file, "utf8"));
+      return json({ ok: true, project });
+    } catch {
+      return json({ ok: false, error: "Could not read that project file." }, 500);
+    }
   }
 
   if (route === "POST /api/layouts") {

@@ -1061,6 +1061,63 @@ describe("VoidCTRL server", () => {
     expect((await fetch(`${base}/dmx`)).status).toBe(200);
     expect((await fetch(`${base}/api/dmx/state`)).status).toBe(200);
   });
+
+  test("saves, lists, opens, and deletes named projects", async () => {
+    const saved = await sendJson("/api/projects/save", { name: "Show A" });
+    expect(saved.status).toBe(200);
+    expect(saved.body.projects.some((item: any) => item.name === "Show A")).toBe(true);
+
+    const badName = await sendJson("/api/projects/save", { name: "../evil" });
+    expect(badName.status).toBe(400);
+
+    // Change the setup, then open the project to get the saved setup back.
+    const changed = await sendJson(
+      "/api/config",
+      {
+        target: "other",
+        oscHost: "192.168.1.50",
+        oscPort: 9100,
+        decks: [
+          { id: "d_tmp", name: "Temp", controls: [{ id: "c_tmp", type: "pad", label: "Temp pad", midi: 60, value: 0 }] },
+        ],
+      },
+      "PUT",
+    );
+    expect(changed.status).toBe(200);
+
+    const list = (await (await fetch(`${base}/api/projects`)).json()) as any;
+    expect(list.ok).toBe(true);
+    expect(list.projects.some((item: any) => item.name === "Show A")).toBe(true);
+
+    const opened = await sendJson("/api/projects/open", { name: "show a" });
+    expect(opened.status).toBe(200);
+    const project = opened.body.project;
+    expect(project.app).toBe("voidctrl");
+    expect(project.decks.some((deck: any) => deck.id === "d_tmp")).toBe(false);
+
+    // The client loads a project by sending its setup back to /api/config.
+    const restored = await sendJson(
+      "/api/config",
+      {
+        target: project.target,
+        oscHost: project.oscHost,
+        oscPort: project.oscPort,
+        decks: project.decks,
+        scenes: project.scenes,
+        destinations: project.destinations,
+      },
+      "PUT",
+    );
+    expect(restored.status).toBe(200);
+    expect(restored.body.state.decks.some((deck: any) => deck.id === "d_tmp")).toBe(false);
+
+    const missing = await sendJson("/api/projects/open", { name: "No such show" });
+    expect(missing.status).toBe(404);
+
+    const deleted = await sendJson("/api/projects/delete", { name: "Show A" });
+    expect(deleted.status).toBe(200);
+    expect(deleted.body.projects.some((item: any) => item.name === "Show A")).toBe(false);
+  });
 });
 
 describe("update settings", () => {

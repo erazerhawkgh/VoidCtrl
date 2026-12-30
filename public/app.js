@@ -26,6 +26,9 @@
   }
   const STORAGE_STANDALONE = "voidctrl.standalone.v1";
   const STORAGE_LOCK = "voidctrl.locked.v1";
+  const STORAGE_PROJECTS = "voidctrl.projects.v1";
+  const PROJECT_NAME_MAX = 28;
+  const PROJECT_NAME_RE = /^[A-Za-z0-9 _-]+$/;
   const DEFAULT_OSC_PORTS = { resolume: 7000, madmapper: 8010, other: 8010 };
   const MAX_DECKS = 8;
   const STANDALONE_TEMPLATES = [
@@ -131,6 +134,11 @@
   let lastTouched = null;
   let destDraft = null;
   let settingsTab = "connection";
+  let savedProjects = null;
+  let savedProjectsLoading = false;
+  let projectBusy = false;
+  let projectDeleteArmed = "";
+  let projectDeleteTimer = 0;
   let currentTheme = "void";
   // Updates (Settings -> General)
   const UPDATE_FLAG = "voidctrl.update.restarting";
@@ -168,6 +176,17 @@
 
   function normalizeCode(value) {
     return String(value ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  }
+
+  function cleanProjectName(value) {
+    const name = String(value ?? "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, PROJECT_NAME_MAX)
+      .trim();
+    if (!name || !PROJECT_NAME_RE.test(name)) return null;
+    if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(name)) return null;
+    return name;
   }
 
   function formatCodeForInput(code) {
@@ -1270,6 +1289,32 @@
     return { ok: true };
   }
 
+  function loadStandaloneProjectMap() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(STORAGE_PROJECTS) || "{}");
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+      return parsed;
+    } catch {
+      return {};
+    }
+  }
+
+  function saveStandaloneProjectMap(map) {
+    try {
+      localStorage.setItem(STORAGE_PROJECTS, JSON.stringify(map));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function projectListFromMap(map) {
+    return Object.values(map)
+      .filter((item) => item && typeof item === "object" && item.project)
+      .map((item) => ({ name: String(item.name || ""), savedAt: String(item.savedAt || "") }))
+      .sort((a, b) => b.savedAt.localeCompare(a.savedAt));
+  }
+
   async function standaloneFetch(path, options = {}) {
     let body = options.body;
     if (typeof body === "string") {
@@ -1319,6 +1364,59 @@
     }
     if (path === "/api/midi/refresh" && method === "POST") {
       return { ok: true, status: 200, data: { ok: true, youAreLocal: true, state } };
+    }
+    if (path === "/api/projects" && method === "GET") {
+      return { ok: true, status: 200, data: { ok: true, projects: projectListFromMap(loadStandaloneProjectMap()) } };
+    }
+    if (path === "/api/projects/save" && method === "POST") {
+      const name = cleanProjectName(body.name);
+      if (!name) {
+        return {
+          ok: false,
+          status: 400,
+          data: { ok: false, error: "Use letters, numbers, spaces, dashes or underscores in the project name." },
+        };
+      }
+      const map = loadStandaloneProjectMap();
+      const project = {
+        app: "voidctrl",
+        kind: "project",
+        version: 1,
+        name,
+        savedAt: new Date().toISOString(),
+        target: state.target,
+        protocol: state.protocol,
+        oscHost: state.osc?.host || "",
+        oscPort: state.osc?.port || defaultOscPort(),
+        decks: state.decks,
+        scenes: state.scenes || [],
+        destinations: state.destinations || [],
+      };
+      map[name.toLowerCase()] = { name, savedAt: project.savedAt, project };
+      if (!saveStandaloneProjectMap(map)) {
+        return { ok: false, status: 500, data: { ok: false, error: "Could not save the project on this phone." } };
+      }
+      return { ok: true, status: 200, data: { ok: true, projects: projectListFromMap(map) } };
+    }
+    if (path === "/api/projects/open" && method === "POST") {
+      const name = cleanProjectName(body.name);
+      const entry = name ? loadStandaloneProjectMap()[name.toLowerCase()] : null;
+      if (!entry || !entry.project) {
+        return { ok: false, status: 404, data: { ok: false, error: "That project was not found." } };
+      }
+      return { ok: true, status: 200, data: { ok: true, project: entry.project } };
+    }
+    if (path === "/api/projects/delete" && method === "POST") {
+      const name = cleanProjectName(body.name);
+      const map = loadStandaloneProjectMap();
+      if (!name || !map[name.toLowerCase()]) {
+        return { ok: false, status: 404, data: { ok: false, error: "That project was not found." } };
+      }
+      delete map[name.toLowerCase()];
+      if (!saveStandaloneProjectMap(map)) {
+        return { ok: false, status: 500, data: { ok: false, error: "Could not delete the project on this phone." } };
+      }
+      return { ok: true, status: 200, data: { ok: true, projects: projectListFromMap(map) } };
     }
     return { ok: false, status: 404, data: { ok: false, error: "Not found." } };
   }
@@ -4785,8 +4883,10 @@
     settingsTabButtonState();
     if (settingsTab === "outputs") body.innerHTML = settingsOutputsHtml();
     else if (settingsTab === "themes") body.innerHTML = settingsThemesHtml();
-    else if (settingsTab === "general") body.innerHTML = settingsGeneralHtml();
-    else body.innerHTML = settingsConnectionHtml();
+    else if (settingsTab === "general") {
+      body.innerHTML = settingsGeneralHtml();
+      void loadProjects();
+    } else body.innerHTML = settingsConnectionHtml();
     const downloads = $("#settings-downloads");
     if (downloads) downloads.hidden = STANDALONE;
   }
@@ -5117,9 +5217,185 @@
     }
   }
 
+  function formatProjectDate(value) {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "Saved in VoidCTRL";
+    return `Saved ${date.toLocaleDateString()} ${date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+  }
+
+  async function loadProjects(force = false) {
+    if (savedProjectsLoading) return;
+    if (savedProjects !== null && !force) return;
+    savedProjectsLoading = true;
+    try {
+      const res = await apiFetch("/api/projects");
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      savedProjects = res.ok && res.data?.ok && Array.isArray(res.data.projects) ? res.data.projects : [];
+    } catch {
+      savedProjects = [];
+    } finally {
+      savedProjectsLoading = false;
+    }
+    if (settingsTab === "general" && $("#settings-body")) renderSettings();
+  }
+
+  function settingsProjectsHtml() {
+    const list = savedProjects || [];
+    const busy = projectBusy;
+    const rows = list.length
+      ? list
+          .map((item) => {
+            const armed = projectDeleteArmed === item.name;
+            return `<div class="settings-row">
+              <div class="settings-row-copy"><strong>${escapeHtml(item.name)}</strong><span>${escapeHtml(formatProjectDate(item.savedAt))}</span></div>
+              <div class="project-actions">
+                <button type="button" class="btn btn-small" data-project-open="${escapeHtml(item.name)}"${busy ? " disabled" : ""}>Open</button>
+                <button type="button" class="btn btn-small btn-ghost" data-project-delete="${escapeHtml(item.name)}"${busy ? " disabled" : ""}>${armed ? "Tap again" : "Delete"}</button>
+              </div>
+            </div>`;
+          })
+          .join("")
+      : `<p class="hint">${savedProjects === null ? "Loading saved projects…" : "No saved projects yet."}</p>`;
+    const where = STANDALONE ? "Projects stay on this phone." : "Projects are saved in the VoidCTRL data folder on this PC.";
+    return `<div class="settings-block">
+      <h3>Projects</h3>
+      <p class="hint">Save your layouts, scenes, OSC mappings and outputs under a name. Open a project later to switch back to it. ${where}</p>
+      <div class="update-link-row">
+        <input id="set-project-name" class="text-input" type="text" maxlength="${PROJECT_NAME_MAX}" autocomplete="off" spellcheck="false" placeholder="Project name">
+        <button type="button" class="btn btn-small btn-primary" id="set-project-save"${busy ? " disabled" : ""}>Save project</button>
+      </div>
+      ${list.length ? `<p class="hint">Saved projects</p>${rows}` : rows}
+    </div>`;
+  }
+
+  function projectConfigPatch(project) {
+    if (!project || typeof project !== "object" || Array.isArray(project)) return null;
+    if (project.app !== "voidctrl" || project.kind !== "project") return null;
+    if (!Array.isArray(project.decks) || project.decks.length < 1) return null;
+    const patch = { decks: project.decks };
+    if (project.target === "resolume" || project.target === "madmapper" || project.target === "other") {
+      patch.target = project.target;
+    }
+    if (project.protocol === "midi" || project.protocol === "osc") patch.protocol = project.protocol;
+    const host = typeof project.oscHost === "string" ? project.oscHost.trim() : "";
+    if (host && !/\s/.test(host)) patch.oscHost = host;
+    const port = Number(project.oscPort);
+    if (Number.isInteger(port) && port >= 1 && port <= 65535) patch.oscPort = port;
+    if (Array.isArray(project.scenes)) patch.scenes = project.scenes;
+    if (Array.isArray(project.destinations)) patch.destinations = project.destinations;
+    return patch;
+  }
+
+  async function saveCurrentProject() {
+    if (projectBusy || !state) return;
+    const input = $("#set-project-name");
+    const name = cleanProjectName(input ? input.value : "");
+    if (!name) {
+      toast("Enter a project name. Use letters, numbers, spaces, dashes or underscores.", "error", "project-name");
+      if (input) input.focus();
+      return;
+    }
+    projectBusy = true;
+    try {
+      const res = await apiFetch("/api/projects/save", { method: "POST", body: { name } });
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      if (!res.ok || !res.data?.ok) {
+        toast(res.data?.error || "Could not save the project.", "error", "project-save");
+        return;
+      }
+      savedProjects = res.data.projects || [];
+      if (input) input.value = "";
+      toast(`Project "${name}" saved.`, "success", "project-save");
+    } catch {
+      toast("Cannot reach the desktop app. Check that VoidCTRL is still open.", "error", "project-save");
+    } finally {
+      projectBusy = false;
+      if (settingsTab === "general" && $("#settings-body")) renderSettings();
+    }
+  }
+
+  async function openSavedProject(name) {
+    if (projectBusy || !state) return;
+    projectBusy = true;
+    try {
+      const res = await apiFetch("/api/projects/open", { method: "POST", body: { name } });
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      if (!res.ok || !res.data?.ok || !res.data.project) {
+        toast(res.data?.error || "Could not open the project.", "error", "project-open");
+        return;
+      }
+      const patch = projectConfigPatch(res.data.project);
+      if (!patch) {
+        toast("That project is not valid. Save it again with this version.", "error", "project-open");
+        return;
+      }
+      const saved = await apiFetch("/api/config", { method: "PUT", body: patch });
+      if (saved.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      if (!saved.ok || !saved.data?.ok) {
+        toast(saved.data?.error || "Could not load the project.", "error", "project-open");
+        return;
+      }
+      applyState(saved.data.state);
+      toast(`Project "${name}" opened.`, "success", "project-open");
+    } catch {
+      toast("Cannot reach the desktop app. Check that VoidCTRL is still open.", "error", "project-open");
+    } finally {
+      projectBusy = false;
+      if (settingsTab === "general" && $("#settings-body")) renderSettings();
+    }
+  }
+
+  async function deleteSavedProject(name) {
+    if (projectBusy || !state) return;
+    if (projectDeleteArmed !== name) {
+      projectDeleteArmed = name;
+      clearTimeout(projectDeleteTimer);
+      projectDeleteTimer = setTimeout(() => {
+        projectDeleteArmed = "";
+        if (settingsTab === "general" && $("#settings-body")) renderSettings();
+      }, 3000);
+      renderSettings();
+      return;
+    }
+    clearTimeout(projectDeleteTimer);
+    projectDeleteArmed = "";
+    projectBusy = true;
+    try {
+      const res = await apiFetch("/api/projects/delete", { method: "POST", body: { name } });
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      if (!res.ok || !res.data?.ok) {
+        toast(res.data?.error || "Could not delete the project.", "error", "project-delete");
+        return;
+      }
+      savedProjects = res.data.projects || [];
+      toast(`Project "${name}" deleted.`, "success", "project-delete");
+    } catch {
+      toast("Cannot reach the desktop app. Check that VoidCTRL is still open.", "error", "project-delete");
+    } finally {
+      projectBusy = false;
+      if (settingsTab === "general" && $("#settings-body")) renderSettings();
+    }
+  }
+
   function settingsGeneralHtml() {
     let html = "";
     {
+      html += settingsProjectsHtml();
       html += `<div class="settings-block">
         <h3>Show</h3>
         <div class="settings-row">
@@ -5222,6 +5498,20 @@
           // Ignore bridge errors.
         }
       }
+      return;
+    }
+    if (event.target.closest("#set-project-save")) {
+      void saveCurrentProject();
+      return;
+    }
+    const openProjectBtn = event.target.closest("[data-project-open]");
+    if (openProjectBtn) {
+      void openSavedProject(openProjectBtn.dataset.projectOpen);
+      return;
+    }
+    const deleteProjectBtn = event.target.closest("[data-project-delete]");
+    if (deleteProjectBtn) {
+      void deleteSavedProject(deleteProjectBtn.dataset.projectDelete);
       return;
     }
     if (event.target.closest("#set-dest-btn")) {
