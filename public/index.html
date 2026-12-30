@@ -170,7 +170,7 @@
               <h1 id="deck-title">Cues</h1>
             </div>
             <div class="stage-tools">
-              <button type="button" id="tap-tempo-btn" class="btn btn-small tap-tempo-btn" title="Send /voidctrl/taptempo with value 1 to the OSC host and port">Tap tempo</button>
+              <button type="button" id="tap-tempo-btn" class="btn btn-small tap-tempo-btn" title="Tap on the beat. Sends /voidctrl/taptempo as a float from 0 to 1, where 1.0 is 1000 BPM.">Tap tempo</button>
               <button type="button" id="arrange-btn" class="btn btn-small btn-ghost arrange-btn" aria-pressed="false" title="Drag controls to move them. Drag the corner to resize." hidden>Arrange</button>
             </div>
           </div>
@@ -236,7 +236,7 @@
               <label class="field-label" for="osc-port">OSC port</label>
               <input id="osc-port" class="text-input" type="number" inputmode="numeric" min="1" max="65535" step="1" placeholder="8010" />
               <p id="osc-note" class="hint"></p>
-              <p class="hint">Pads send <span class="mono">/voidctrl/cue/&lt;number&gt;</span> with value 1. Faders send <span class="mono">/voidctrl/fader/&lt;number&gt;</span> from 0 to 1. Numbers count from 1 in each layout. The <strong>Tap tempo</strong> button sends <span class="mono">/voidctrl/taptempo</span> with value 1.</p>
+              <p class="hint">Pads send <span class="mono">/voidctrl/cue/&lt;number&gt;</span> with value 1. Faders send <span class="mono">/voidctrl/fader/&lt;number&gt;</span> from 0 to 1. Numbers count from 1 in each layout. The <strong>Tap tempo</strong> button measures your taps. From the second tap it sends <span class="mono">/voidctrl/taptempo</span> as a float from 0 to 1, where 1.0 is 1000 BPM.</p>
             </div>
           </section>
 

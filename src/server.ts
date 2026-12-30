@@ -555,8 +555,9 @@ function sendControlOsc(deck: Deck, control: Control, slots: number[]): ActionRe
   return { ok: true };
 }
 
-function sendTapTempo(): ActionResult {
-  const result = osc.send("/voidctrl/taptempo", 1, "i", config.oscHost, config.oscPort);
+function sendTapTempo(value: number): ActionResult {
+  const normalized = Math.min(1, Math.max(0, value));
+  const result = osc.send("/voidctrl/taptempo", normalized, "f", config.oscHost, config.oscPort);
   if (!result.ok) {
     broadcastState();
     return { ok: false, status: 503, error: result.error };
@@ -1401,7 +1402,13 @@ async function handleApi(request: Request, url: URL, server: IpServer): Promise<
   }
 
   if (route === "POST /api/taptempo") {
-    const result = sendTapTempo();
+    const parsed = await readJsonBody(request);
+    if (!parsed.ok) return json({ ok: false, error: parsed.error }, 400);
+    const value = Number(parsed.body.value);
+    if (!Number.isFinite(value) || value < 0 || value > 1) {
+      return json({ ok: false, error: "Tap tempo value must be from 0 to 1." }, 400);
+    }
+    const result = sendTapTempo(value);
     if (!result.ok) return json({ ok: false, error: result.error }, result.status);
     return json({ ok: true, youAreLocal: auth.local, state: buildState() });
   }

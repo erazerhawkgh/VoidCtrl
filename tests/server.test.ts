@@ -453,10 +453,17 @@ describe("VoidCTRL server", () => {
       expect(faderMessage.type).toBe(",f");
       expect(faderMessage.value).toBeCloseTo(64 / 127, 4);
 
-      const tap = await sendJson("/api/taptempo", {});
+      const tap = await sendJson("/api/taptempo", { value: 0.128 });
       expect(tap.status).toBe(200);
       const tapMessage = decode(await waitForMessage(3));
-      expect(tapMessage).toEqual({ address: "/voidctrl/taptempo", type: ",i", value: 1 });
+      expect(tapMessage.address).toBe("/voidctrl/taptempo");
+      expect(tapMessage.type).toBe(",f");
+      expect(tapMessage.value).toBeCloseTo(0.128, 4);
+
+      const badTap = await sendJson("/api/taptempo", { value: 2 });
+      expect(badTap.status).toBe(400);
+      await Bun.sleep(150);
+      expect(received).toHaveLength(3);
     } finally {
       socket.close();
     }

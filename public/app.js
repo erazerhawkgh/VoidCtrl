@@ -76,6 +76,13 @@
   const SOCKET_DEAD_AFTER_MS = 9000;
   const TRIGGER_TIMEOUT_MS = 3500;
 
+  // Tap tempo: the button measures tap intervals and sends BPM / 1000 as a float
+  // from 0 to 1, where 1.0 is 1000 BPM.
+  const TAP_TEMPO_RESET_MS = 2500;
+  const TAP_TEMPO_MAX_INTERVALS = 4;
+  const TAP_TEMPO_FULL_BPM = 1000;
+  let tapTempoTimes = [];
+
   let currentDeckId = null;
   let networkIndex = 0;
 
@@ -1246,8 +1253,12 @@
     };
   }
 
-  function standaloneTapTempo() {
-    const result = standaloneOscSend("/voidctrl/taptempo", "i", 1);
+  function standaloneTapTempo(value) {
+    const normalized = Number(value);
+    if (!Number.isFinite(normalized) || normalized < 0 || normalized > 1) {
+      return { ok: false, status: 400, error: "Tap tempo value must be from 0 to 1." };
+    }
+    const result = standaloneOscSend("/voidctrl/taptempo", "f", normalized);
     if (!result.ok) {
       if (state) state.osc.error = result.error;
       renderTopbar();
@@ -1302,7 +1313,7 @@
       return { ok: true, status: 200, data: { ok: true, youAreLocal: true, state } };
     }
     if (path === "/api/taptempo" && method === "POST") {
-      const result = standaloneTapTempo();
+      const result = standaloneTapTempo(body.value);
       if (!result.ok) return { ok: false, status: result.status, data: { ok: false, error: result.error } };
       return { ok: true, status: 200, data: { ok: true, youAreLocal: true, state } };
     }
@@ -2860,7 +2871,7 @@
         </li>
         <li>
           <h3>Teach your other controls</h3>
-          <p>Knobs send <strong>/voidctrl/knob/&lt;number&gt;</strong>. Toggles send <strong>/voidctrl/toggle/&lt;number&gt;</strong> with 1 for on and 0 for off. XY pads send <strong>/voidctrl/xy/&lt;number&gt;/x</strong> and <strong>/y</strong>. The colour picker sends <strong>/voidctrl/color/&lt;number&gt;/r</strong>, <strong>/g</strong>, <strong>/b</strong> (or h, s, v). The <strong>Tap tempo</strong> button sends <strong>/voidctrl/taptempo</strong> with value 1. In the layout editor, tap <strong>OSC</strong> next to any control to set your own address, type (Float or Int), value range, or several messages.</p>
+          <p>Knobs send <strong>/voidctrl/knob/&lt;number&gt;</strong>. Toggles send <strong>/voidctrl/toggle/&lt;number&gt;</strong> with 1 for on and 0 for off. XY pads send <strong>/voidctrl/xy/&lt;number&gt;/x</strong> and <strong>/y</strong>. The colour picker sends <strong>/voidctrl/color/&lt;number&gt;/r</strong>, <strong>/g</strong>, <strong>/b</strong> (or h, s, v). The <strong>Tap tempo</strong> button measures your taps. From the second tap it sends <strong>/voidctrl/taptempo</strong> as a float from 0 to 1, where 1.0 is 1000 BPM. In the layout editor, tap <strong>OSC</strong> next to any control to set your own address, type (Float or Int), value range, or several messages.</p>
         </li>
       </ol>
       <div class="help-note"><strong>Good to know:</strong> OSC mappings live inside your software, not inside VoidCTRL. Address numbers follow the order of pads and faders in each layout. All settings are saved on this phone. To link to the PC app instead, open Setup and tap <strong>Switch mode</strong>.</div>`;
@@ -3063,14 +3074,36 @@
     fireAction({ type: "trigger", deckId, controlId }, "Could not fire that pad.");
   }
 
+  function nextTapTempoValue() {
+    const now = performance.now();
+    if (tapTempoTimes.length > 0 && now - tapTempoTimes[tapTempoTimes.length - 1] > TAP_TEMPO_RESET_MS) {
+      tapTempoTimes = [];
+    }
+    tapTempoTimes.push(now);
+    if (tapTempoTimes.length < 2) return null;
+    // Keep the newest taps so the average follows a tempo change.
+    if (tapTempoTimes.length > TAP_TEMPO_MAX_INTERVALS + 1) {
+      tapTempoTimes = tapTempoTimes.slice(-(TAP_TEMPO_MAX_INTERVALS + 1));
+    }
+    let total = 0;
+    for (let i = 1; i < tapTempoTimes.length; i += 1) total += tapTempoTimes[i] - tapTempoTimes[i - 1];
+    const averageMs = total / (tapTempoTimes.length - 1);
+    if (!Number.isFinite(averageMs) || averageMs <= 0) return null;
+    const bpm = 60000 / averageMs;
+    return Math.min(1, Math.max(0, bpm / TAP_TEMPO_FULL_BPM));
+  }
+
   async function sendTapTempo() {
     const btn = $("#tap-tempo-btn");
     if (btn) {
       btn.classList.add("is-tapped");
       setTimeout(() => btn.classList.remove("is-tapped"), 140);
     }
+    const value = nextTapTempoValue();
+    // The first tap has no interval yet. Tap again on the beat to send a tempo.
+    if (value === null) return;
     try {
-      const res = await apiFetch("/api/taptempo", { method: "POST", body: {} });
+      const res = await apiFetch("/api/taptempo", { method: "POST", body: { value } });
       if (res.status === 401) {
         handleUnauthorized();
         return;
