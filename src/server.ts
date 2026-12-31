@@ -1159,6 +1159,10 @@ async function handleCreateLayout(request: Request): Promise<Response> {
 let appWindowPort: number | null = null;
 let updateInProgress = false;
 let runningHashPromise: Promise<string> | null = null;
+// Progress of the current update download or upload, shown in Settings.
+const updateDownload = { active: false, received: 0, total: 0 };
+const UPDATE_OVERALL_TIMEOUT_MS = 240_000;
+const UPDATE_STALL_TIMEOUT_MS = 30_000;
 
 /** Full SHA-256 of the running app file. "Update now" uses it to skip identical files. */
 function runningAppHash(): Promise<string> {
@@ -1200,6 +1204,7 @@ async function readPrefix(filePath: string, bytes: number): Promise<Uint8Array> 
 async function saveUpdateBody(
   body: ReadableStream<Uint8Array> | null,
   dest: string,
+  onProgress?: (received: number) => void,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   if (!body) return { ok: false, error: "The update file is empty." };
   let writer: FileSink;
@@ -1219,23 +1224,36 @@ async function saveUpdateBody(
       if (done) break;
       total += value.byteLength;
       if (total > MAX_UPDATE_BYTES) {
-        await reader.cancel();
-        await writer.end();
+        try {
+          await reader.cancel();
+          await writer.end();
+        } catch {
+          // The sink is already closed.
+        }
         removeFile(dest);
         return { ok: false, error: "The update file is too large." };
       }
-      writer.write(value);
+      await writer.write(value);
+      if (onProgress) onProgress(total);
     }
+    await writer.end();
   } catch {
+    try {
+      await reader.cancel();
+    } catch {
+      // The stream is already closed.
+    }
     try {
       await writer.end();
     } catch {
       // The sink is already closed.
     }
     removeFile(dest);
-    return { ok: false, error: "The download stopped before it finished. Try again." };
+    return {
+      ok: false,
+      error: "The update stopped before it finished. Check the internet connection and that VoidCtrl can write to its folder, then try again.",
+    };
   }
-  await writer.end();
   return { ok: true };
 }
 
@@ -1251,6 +1269,7 @@ async function updateStatusResponse(): Promise<Response> {
     defaultUpdateUrl: DEFAULT_UPDATE_URL,
     hasPublicFolder: packaged && existsSync(path.join(exeDir, "public")),
     restarting: updateInProgress,
+    download: { ...updateDownload },
   });
 }
 
@@ -1270,43 +1289,89 @@ async function handleUpdateInstall(request: Request): Promise<Response> {
     const parsed = await readJsonBody(request);
     if (!parsed.ok) return json({ ok: false, error: parsed.error }, 400);
     const link = normalizeUpdateUrl(parsed.body.url) ?? effectiveUpdateUrl();
-    let response: Response;
+    // A stalled download must not leave the button on "Downloading…" forever.
+    const controller = new AbortController();
+    const overallTimer = setTimeout(() => controller.abort(), UPDATE_OVERALL_TIMEOUT_MS);
+    let stallTimer = setTimeout(() => controller.abort(), UPDATE_STALL_TIMEOUT_MS);
+    const touchStall = () => {
+      clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => controller.abort(), UPDATE_STALL_TIMEOUT_MS);
+    };
+    updateDownload.active = true;
+    updateDownload.received = 0;
+    updateDownload.total = 0;
     try {
-      response = await fetch(link, {
-        redirect: "follow",
-        signal: AbortSignal.timeout(180_000),
-        headers: { "user-agent": `VoidCtrl/${APP_VERSION}` },
-      });
-    } catch {
-      return json(
-        { ok: false, error: "Could not reach the update link. Check the internet connection and the link." },
-        502,
-      );
-    }
-    if (!response.ok) {
-      return json(
-        { ok: false, error: `The update link did not work (HTTP ${response.status}). Check the update link.` },
-        502,
-      );
-    }
-    const declared = Number(response.headers.get("content-length") || "");
-    if (Number.isFinite(declared) && declared > MAX_UPDATE_BYTES) {
+      let response: Response;
       try {
-        await response.body?.cancel();
+        response = await fetch(link, {
+          redirect: "follow",
+          signal: controller.signal,
+          headers: { "user-agent": `VoidCtrl/${APP_VERSION}` },
+        });
       } catch {
-        // Nothing to cancel.
+        return json(
+          {
+            ok: false,
+            error: controller.signal.aborted
+              ? "The update link took too long to answer. Check the internet connection and try again."
+              : "Could not reach the update link. Check the internet connection and the link.",
+          },
+          502,
+        );
       }
-      return json({ ok: false, error: "The update file is too large." }, 400);
+      if (!response.ok) {
+        return json(
+          { ok: false, error: `The update link did not work (HTTP ${response.status}). Check the update link.` },
+          502,
+        );
+      }
+      const declared = Number(response.headers.get("content-length") || "");
+      if (Number.isFinite(declared) && declared > MAX_UPDATE_BYTES) {
+        try {
+          await response.body?.cancel();
+        } catch {
+          // Nothing to cancel.
+        }
+        return json({ ok: false, error: "The update file is too large." }, 400);
+      }
+      if (Number.isFinite(declared) && declared > 0) updateDownload.total = declared;
+      touchStall();
+      const saved = await saveUpdateBody(response.body, paths.newPath, (received) => {
+        updateDownload.received = received;
+        touchStall();
+      });
+      if (!saved.ok) {
+        return json(
+          {
+            ok: false,
+            error: controller.signal.aborted
+              ? "The download stopped before it finished. Check the internet connection and try again."
+              : saved.error,
+          },
+          502,
+        );
+      }
+    } finally {
+      clearTimeout(overallTimer);
+      clearTimeout(stallTimer);
+      updateDownload.active = false;
     }
-    const saved = await saveUpdateBody(response.body, paths.newPath);
-    if (!saved.ok) return json({ ok: false, error: saved.error }, 502);
   } else {
     const declared = Number(request.headers.get("content-length") || "");
     if (Number.isFinite(declared) && declared > MAX_UPDATE_BYTES) {
       return json({ ok: false, error: "The update file is too large." }, 400);
     }
-    const saved = await saveUpdateBody(request.body, paths.newPath);
-    if (!saved.ok) return json({ ok: false, error: saved.error }, 400);
+    updateDownload.active = true;
+    updateDownload.received = 0;
+    updateDownload.total = Number.isFinite(declared) && declared > 0 ? declared : 0;
+    try {
+      const saved = await saveUpdateBody(request.body, paths.newPath, (received) => {
+        updateDownload.received = received;
+      });
+      if (!saved.ok) return json({ ok: false, error: saved.error }, 400);
+    } finally {
+      updateDownload.active = false;
+    }
   }
 
   // The file must look like an app for this computer before it replaces VoidCtrl.

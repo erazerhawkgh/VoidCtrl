@@ -5106,7 +5106,7 @@
     const build = info.build && info.build !== "unknown" ? ` · build ${escapeHtml(info.build)}` : "";
     const nowLabel = updateBusy === "download" ? "Downloading…" : updateBusy === "install" ? "Restarting…" : "Update now";
     const messageClass = updateMessage && updateMessage.kind === "error" ? "hint danger-text" : "hint";
-    const status = updateMessage ? `<p class="${messageClass}">${escapeHtml(updateMessage.text)}</p>` : "";
+    const status = `<p class="${messageClass}" id="set-update-status"${updateMessage ? "" : " hidden"}>${updateMessage ? escapeHtml(updateMessage.text) : ""}</p>`;
     const locked = busy || info.restarting;
     return `<div class="settings-block">
       <h3>Updates</h3>
@@ -5148,6 +5148,44 @@
     updateBusy = busy;
     updateMessage = text ? { text, kind: kind || "info" } : null;
     if (settingsTab === "general") renderSettings();
+  }
+
+  let updatePollTimer = 0;
+
+  function stopUpdatePolling() {
+    if (updatePollTimer) clearInterval(updatePollTimer);
+    updatePollTimer = 0;
+  }
+
+  function formatMegabytes(bytes) {
+    return `${Math.max(0, Math.round(bytes / 1048576))} MB`;
+  }
+
+  /** Changes only the status line, so the link field keeps the typed text. */
+  function setUpdateProgressText(text) {
+    if (updateMessage) updateMessage.text = text;
+    const el = $("#set-update-status");
+    if (el) {
+      el.textContent = text;
+      el.hidden = false;
+    }
+  }
+
+  // Shows how many MB have arrived, and lets the user see that the update moves.
+  function startUpdatePolling(verb) {
+    stopUpdatePolling();
+    updatePollTimer = setInterval(async () => {
+      try {
+        const res = await apiFetch("/api/update/status");
+        const dl = res.ok && res.data && res.data.ok ? res.data.download : null;
+        if (!dl || !dl.active || updateBusy === null || updateBusy === "install") return;
+        const got = formatMegabytes(dl.received || 0);
+        const all = dl.total > 0 ? ` of ${formatMegabytes(dl.total)}` : "";
+        setUpdateProgressText(`${verb} ${got}${all}. This can take a minute.`);
+      } catch {
+        // The app may be restarting. The main request reports the result.
+      }
+    }, 1000);
   }
 
   async function saveUpdateLink() {
@@ -5194,16 +5232,28 @@
     updateBusy = "download";
     updateMessage = { text: "Downloading the new version. This can take a minute." };
     renderSettings();
+    startUpdatePolling("Downloading…");
+    // The server stops a stalled download after 4 minutes. This is the last guard.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 260_000);
     try {
       const res = await fetch("/api/update/install", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ source: "link" }),
         cache: "no-store",
+        signal: controller.signal,
       });
       await handleUpdateResponse(res);
     } catch {
-      showUpdateMessage("Cannot reach VoidCtrl. Check that it is still open.", "error");
+      if (controller.signal.aborted) {
+        showUpdateMessage("The update took too long. Check the internet connection and try again.", "error");
+      } else {
+        showUpdateMessage("Cannot reach VoidCtrl. It may be restarting. Check the app, then try again.", "error");
+      }
+    } finally {
+      clearTimeout(timer);
+      stopUpdatePolling();
     }
   }
 
@@ -5216,6 +5266,7 @@
     updateBusy = "upload";
     updateMessage = { text: "Installing the new version…" };
     renderSettings();
+    startUpdatePolling("Installing…");
     try {
       const res = await fetch("/api/update/install", {
         method: "POST",
@@ -5225,7 +5276,9 @@
       });
       await handleUpdateResponse(res);
     } catch {
-      showUpdateMessage("Cannot reach VoidCtrl. Check that it is still open.", "error");
+      showUpdateMessage("Cannot reach VoidCtrl. It may be restarting. Check the app, then try again.", "error");
+    } finally {
+      stopUpdatePolling();
     }
   }
 
