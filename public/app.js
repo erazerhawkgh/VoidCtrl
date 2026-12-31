@@ -144,6 +144,7 @@
   // Updates (Settings -> General)
   const UPDATE_FLAG = "voidctrl.update.restarting";
   let updateInfo = null;
+  let updateCheck = null;
   let updateLoading = false;
   let updateBusy = null;
   let updateMessage = null;
@@ -4894,6 +4895,11 @@
 
   function openSettingsDialog(tab) {
     if (tab) settingsTab = tab;
+    // Check again each time Settings opens, unless an update is running.
+    if (updateBusy === null) {
+      updateInfo = null;
+      updateCheck = null;
+    }
     renderSettings();
     const dialog = $("#settings-dialog");
     if (dialog && !dialog.open) dialog.showModal();
@@ -5114,6 +5120,7 @@
         <div class="settings-row-copy"><strong>VoidCtrl ${escapeHtml(info.version || "")}${build}</strong><span>An update replaces only the app file. Your data folder, layouts, rig and scenes stay the same.</span></div>
         <button type="button" class="btn btn-small btn-primary" id="set-update-now"${locked ? " disabled" : ""}>${nowLabel}</button>
       </div>
+      ${updateCheckHtml()}
       <label class="field-label" for="set-update-url">Update link</label>
       <div class="update-link-row">
         <input id="set-update-url" class="text-input" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="${escapeHtml(info.defaultUpdateUrl || "")}" value="${escapeHtml(info.updateUrl || "")}">
@@ -5130,6 +5137,59 @@
     </div>`;
   }
 
+  function updateCheckView() {
+    if (!updateCheck || updateCheck.state === "checking") {
+      return { text: "Checking for the latest version…", kind: "info" };
+    }
+    if (updateCheck.state === "error") {
+      return { text: updateCheck.error || "Could not check for the latest version.", kind: "error" };
+    }
+    if (updateCheck.upToDate) {
+      const version = updateCheck.latestVersion ? ` (${updateCheck.latestVersion})` : "";
+      return { text: `You have the latest version${version}.`, kind: "ok" };
+    }
+    return { text: `A new version is ready: ${updateCheck.latestVersion}. Tap Update now to install it.`, kind: "info" };
+  }
+
+  function updateCheckHtml() {
+    const view = updateCheckView();
+    const cls = view.kind === "error" ? "hint danger-text" : "hint";
+    return `<p class="${cls}" id="set-update-check">${escapeHtml(view.text)}</p>`;
+  }
+
+  /** Changes only the check line, so the link field keeps the typed text. */
+  function refreshUpdateCheckLine() {
+    const el = $("#set-update-check");
+    if (!el) return;
+    const view = updateCheckView();
+    el.className = view.kind === "error" ? "hint danger-text" : "hint";
+    el.textContent = view.text;
+  }
+
+  // Asks the app to compare its own file with the version file in the update link.
+  async function checkLatestVersion() {
+    if (!updateInfo || updateInfo.error || !updateInfo.packaged || updateInfo.restarting) return;
+    if (updateCheck && updateCheck.state === "checking") return;
+    updateCheck = { state: "checking" };
+    refreshUpdateCheckLine();
+    try {
+      const res = await apiFetch("/api/update/check");
+      if (res.ok && res.data && res.data.ok) {
+        updateCheck = {
+          state: "done",
+          upToDate: !!res.data.upToDate,
+          latestVersion: typeof res.data.latestVersion === "string" ? res.data.latestVersion : "",
+        };
+      } else {
+        const message = res.data && typeof res.data.error === "string" ? res.data.error : "";
+        updateCheck = { state: "error", error: message || "Could not check for the latest version." };
+      }
+    } catch {
+      updateCheck = { state: "error", error: "Could not check for the latest version." };
+    }
+    refreshUpdateCheckLine();
+  }
+
   async function loadUpdateInfo() {
     try {
       updateLoading = true;
@@ -5140,6 +5200,10 @@
       updateInfo = { error: true };
     } finally {
       updateLoading = false;
+    }
+    if (updateInfo && !updateInfo.error && updateInfo.packaged && !updateInfo.restarting) {
+      updateCheck = null;
+      void checkLatestVersion();
     }
     if (settingsTab === "general") renderSettings();
   }
@@ -5194,6 +5258,7 @@
     const ok = await saveConfig({ updateUrl: value });
     if (!ok) return;
     updateInfo = null;
+    updateCheck = null;
     updateMessage = { text: value ? "Update link saved." : "Update link reset to the default." };
     if (settingsTab === "general") renderSettings();
   }
@@ -5212,6 +5277,11 @@
     }
     if (data.upToDate) {
       const message = data.message || "You already have the latest version.";
+      updateCheck = {
+        state: "done",
+        upToDate: true,
+        latestVersion: updateCheck && updateCheck.latestVersion ? updateCheck.latestVersion : "",
+      };
       showUpdateMessage(message);
       toast(message, "success", "update", 3000);
       return;
@@ -5292,6 +5362,7 @@
     }
     updateBusy = null;
     updateInfo = null;
+    updateCheck = null;
     updateMessage = { text: "VoidCtrl updated to the new version." };
     toast("VoidCtrl updated to the new version.", "success", "update", 4000);
     const dialog = $("#settings-dialog");

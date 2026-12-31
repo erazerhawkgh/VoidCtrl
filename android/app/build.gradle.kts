@@ -10,8 +10,8 @@ android {
         applicationId = "com.voidctrl.remote"
         minSdk = 24
         targetSdk = 34
-        versionCode = 36
-        versionName = "1.8.4"
+        versionCode = 37
+        versionName = "1.8.5"
     }
 
     signingConfigs {

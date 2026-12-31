@@ -7,9 +7,26 @@ import {
   MAX_UPDATE_BYTES,
   MIN_UPDATE_BYTES,
   normalizeUpdateUrl,
+  parseLatestInfo,
   updatePaths,
   validateUpdateExecutable,
 } from "../src/update.ts";
+
+test("reads the version file and rejects broken or unsafe values", () => {
+  const hash = "a".repeat(64);
+  expect(parseLatestInfo(JSON.parse(JSON.stringify({ version: "1.8.5", exeSha256: hash })))).toEqual({
+    version: "1.8.5",
+    exeSha256: hash,
+  });
+  expect(parseLatestInfo({ version: "1.8.5", exeSha256: hash.toUpperCase() })).toEqual({
+    version: "1.8.5",
+    exeSha256: hash,
+  });
+  expect(parseLatestInfo(null)).toBeNull();
+  expect(parseLatestInfo({ version: "", exeSha256: hash })).toBeNull();
+  expect(parseLatestInfo({ version: "1.8.5", exeSha256: "abc" })).toBeNull();
+  expect(parseLatestInfo({ version: 5, exeSha256: hash })).toBeNull();
+});
 
 function peFile(overrides: { machine?: number; magic?: number } = {}): Uint8Array {
   const bytes = Buffer.alloc(4096);

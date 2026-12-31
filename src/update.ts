@@ -3,8 +3,19 @@
 // waits for the app to exit, swaps the exe file, and starts the new copy.
 // The data folder (config.json, dmx.json) is never touched.
 import path from "node:path";
+import latestInfo from "../public/latest.json" with { type: "json" };
 
-export const APP_VERSION = "1.0.0";
+// The desktop build fills in the version from android/app/build.gradle.kts.
+// Source runs read the version from the last desktop build file instead.
+declare const __VOIDCTRL_VERSION__: string;
+
+/** Version shown in Settings. */
+export const APP_VERSION =
+  typeof __VOIDCTRL_VERSION__ === "string"
+    ? __VOIDCTRL_VERSION__
+    : typeof latestInfo?.version === "string"
+      ? latestInfo.version
+      : "dev";
 
 /** Where "Update now" downloads the newest VoidCTRL.exe when no other link is set. */
 export const DEFAULT_UPDATE_URL = "https://github.com/erazerhawkgh/VoidCtrl/raw/main/public/VoidCTRL.exe";
@@ -164,6 +175,15 @@ export function buildUpdateScript(options: UpdateScriptOptions): string {
     `rm -f ${shQuote(scriptPath)}`,
     "",
   ].join("\n");
+}
+
+/** Reads the small version file (public/latest.json) that sits next to the update link. */
+export function parseLatestInfo(value: unknown): { version: string; exeSha256: string } | null {
+  if (!value || typeof value !== "object") return null;
+  const info = value as { version?: unknown; exeSha256?: unknown };
+  if (typeof info.version !== "string" || !info.version.trim()) return null;
+  if (typeof info.exeSha256 !== "string" || !/^[a-f0-9]{64}$/i.test(info.exeSha256)) return null;
+  return { version: info.version.trim(), exeSha256: info.exeSha256.toLowerCase() };
 }
 
 /** SHA-256 of a file as lower-case hex. */

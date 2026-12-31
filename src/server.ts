@@ -41,6 +41,7 @@ import {
   fileSha256,
   MAX_UPDATE_BYTES,
   normalizeUpdateUrl,
+  parseLatestInfo,
   updatePaths,
   validateUpdateExecutable,
 } from "./update.ts";
@@ -1181,6 +1182,14 @@ function effectiveUpdateUrl(): string {
   );
 }
 
+/** Small version file next to the exe in the update link (public/latest.json). */
+function versionInfoUrl(): string {
+  const url = new URL(effectiveUpdateUrl());
+  url.pathname = `${url.pathname.replace(/[^/]*$/, "")}latest.json`;
+  url.search = `?t=${Date.now()}`;
+  return url.toString();
+}
+
 function removeFile(filePath: string): void {
   try {
     unlinkSync(filePath);
@@ -1270,6 +1279,40 @@ async function updateStatusResponse(): Promise<Response> {
     hasPublicFolder: packaged && existsSync(path.join(exeDir, "public")),
     restarting: updateInProgress,
     download: { ...updateDownload },
+  });
+}
+
+/** Compares the running app file with the version file in the update link. */
+async function handleUpdateCheck(): Promise<Response> {
+  if (!packaged) {
+    return json({ ok: false, error: "Updates only work in the desktop app (VoidCtrl.exe)." }, 400);
+  }
+  let latest: { version: string; exeSha256: string } | null = null;
+  try {
+    const response = await fetch(versionInfoUrl(), {
+      redirect: "follow",
+      signal: AbortSignal.timeout(8000),
+      headers: { "user-agent": `VoidCtrl/${APP_VERSION}`, "cache-control": "no-cache" },
+      cache: "no-store",
+    });
+    if (!response.ok) {
+      return json({ ok: false, error: `Could not check for updates (HTTP ${response.status}).` }, 502);
+    }
+    latest = parseLatestInfo(await response.json().catch(() => null));
+  } catch {
+    return json({ ok: false, error: "Could not check for the latest version. Check the internet connection." }, 502);
+  }
+  if (!latest) {
+    return json({ ok: false, error: "The update version file has an unknown format." }, 502);
+  }
+  const hash = await runningAppHash();
+  const upToDate = hash ? hash === latest.exeSha256 : APP_VERSION === latest.version;
+  return json({
+    ok: true,
+    currentVersion: APP_VERSION,
+    currentBuild: hash ? hash.slice(0, 8) : "unknown",
+    latestVersion: latest.version,
+    upToDate,
   });
 }
 
@@ -1481,6 +1524,7 @@ async function handleApi(request: Request, url: URL, server: IpServer): Promise<
   if (url.pathname.startsWith("/api/update/")) {
     if (!auth.local) return json({ ok: false, error: "Updates can only be started on the desktop app." }, 403);
     if (route === "GET /api/update/status") return updateStatusResponse();
+    if (route === "GET /api/update/check") return handleUpdateCheck();
     if (route === "POST /api/update/install") return handleUpdateInstall(request);
     return json({ ok: false, error: "Not found." }, 404);
   }

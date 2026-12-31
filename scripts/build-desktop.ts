@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
@@ -10,6 +11,14 @@ const outputName = windows ? "VoidCTRL.exe" : "VoidCTRL";
 rmSync(dist, { recursive: true, force: true });
 mkdirSync(dist, { recursive: true });
 
+// The version comes from the Android version name, so both apps show the same number.
+const gradleText = readFileSync(path.join(root, "android", "app", "build.gradle.kts"), "utf8");
+const versionName = /versionName\s*=\s*"([^"]+)"/.exec(gradleText)?.[1];
+if (!versionName) {
+  console.error("Desktop build failed: versionName not found in android/app/build.gradle.kts.");
+  process.exit(1);
+}
+
 const outfile = path.join(dist, outputName);
 const compileArgs = [
   process.execPath,
@@ -18,6 +27,8 @@ const compileArgs = [
   path.join(root, "src", "server.ts"),
   "--outfile",
   outfile,
+  "--define",
+  `__VOIDCTRL_VERSION__=${JSON.stringify(versionName)}`,
 ];
 
 if (windows && !onWindows) {
@@ -61,6 +72,17 @@ if (windows && !onWindows) {
   console.log("");
   console.log(`Windows build ready: dist/${outputName} (no console window).`);
   console.log("The app icon is added only when this build runs on Windows.");
+}
+
+if (windows) {
+  // Small file the app checks to tell if the installed exe is the newest one.
+  const exeBytes = readFileSync(outfile);
+  const exeSha256 = createHash("sha256").update(exeBytes).digest("hex");
+  writeFileSync(
+    path.join(root, "public", "latest.json"),
+    `${JSON.stringify({ version: versionName, exeSha256, exeBytes: exeBytes.byteLength }, null, 2)}\n`,
+  );
+  console.log(`Version info ready: public/latest.json (version ${versionName}).`);
 }
 
 const publicDir = path.join(root, "public");
